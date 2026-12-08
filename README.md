@@ -171,6 +171,10 @@ FORK.md                    给 fork 的人：停在哪、为什么停、还剩�
 如果你打算接手或改造成 DSH / Claude Code 适配：先读 [`FORK.md`](FORK.md)。
 里面写了我们停在哪、为什么停、还剩哪些问题，以及哪些边界不要为了「跑通」而放宽。
 
+完整的设计方法包（五类记录、三条链、全部 schemas、多 agent playbook）在
+[`companion-self-layer`](https://github.com/ab2836304651/companion-self-layer)；
+本仓是其中的内隐层参考实现。
+
 ---
 
 ## 许可
