@@ -1,99 +1,129 @@
-# implicit-layer
+# 内隐旁路（implicit-layer）
 
-一个**宿主无关**的「内隐旁路」骨架：把角色反复出现、却还没被说破的行为模式存进模型读不到的档案；
-只把剥掉原因的行为倾向交给经验库影响说话；等有人当面指出，才允许生成一句承认，交给人批准后并入叙事。
+> 给长期陪伴的 AI 角色加一层「不摆在桌上的观察本」。
+> 她先有反应，但说不出为什么；反复出现的模式被封存；只有被人当面说破、并且人批准，才写进自我叙事。
 
-> 这是工程模拟，不是心理学研究，也不声称 AI 有潜意识。
-> 它的目标只有一个：让「恍然大悟」有一个真实的外部触发源，而不是模型自导自演。
-
----
-
-## 不是什么（先看边界）
-
-1. **不是生物潜意识**：没有神经机制，只模拟行为与叙事层。
-2. **不是加密提示词**：内隐原文从不进入任何 prompt；模型不是「看不到密文」，而是**根本没拿到**。
-3. **不是阴影（DARK）**：这里只是「未召回的存档」，门槛低于阴影，也永远不会自动写进叙事。
-4. **不是自动人格修改**：承认之后仍要人批准；本仓不提供自动发布路径。
+这是一个**宿主无关**的自我记录骨架：可以独立跑，也可以作为麦麦（MaiBot）插件安装。
+它不是聊天机器人，也不是一套人格提示词——它挂在宿主 Agent 旁边，负责「记住她是怎么变成她的」。
 
 ---
 
-## 快速开始
+## 30 秒看懂
 
-要求：Python ≥ 3.11（用到 `tomllib`），无第三方依赖。
+1. 每轮对话记成一条**体验事件**（谁、在什么场景、发生了什么、她怎么回应）；
+2. 从反复出现的行为里提炼**「在什么情境下我倾向怎么做」**，写进经验库，影响下一次说话；
+3. **「为什么这样」和原始证据**存进模型读不到的旁路档案，永不注入；
+4. 有人当面指出 → 生成一句承认 → **人批准** → 才写进叙事。
+
+```text
+体验流 ──沉淀──→ 经验库 ──影响──→ 下一次说话
+   │
+   └──旁路──→ 内隐档案（模型读不到）
+                  │ 有人当面说破
+                  ▼
+             一句承认 ──人批准──→ 自我叙事（可回滚）
+```
+
+---
+
+## 为什么做这个（用心理学的话说）
+
+这不是「给 AI 装一个潜意识」，而是借三个真实的心理学概念，做一套可验证的工程骨架：
+
+| 心理学概念 | 在系统里对应什么 | 工程上怎么落 |
+|---|---|---|
+| **程序性记忆 vs 陈述性记忆**（会骑车 ≠ 说得出怎么骑） | 角色先有反应，但说不出原因 | 经验句影响行为；「为什么」永不注入 |
+| **经典条件化**（一次强负性事件后，类似情境触发异常反应） | 情绪条件化型模式 | `emotional_conditioning`：证据 ≥2、时间顺序、跨会话、人工确认 |
+| **叙事身份**（人用故事整合「我是谁」） | 被说破并批准后的自我叙事 | 提案只能追加一行；人批准；版本可回滚 |
+
+它想统筹的三件事：
+
+- **认知**：经验按情境被检索，而不是每轮从零演一个角色；
+- **情感**：条件化路径记录「类似情境再次出现时的异常反应」；
+- **意义**：批准后的叙事回答「我为什么是我」。
+
+> **边界**：这是行为层与叙事层的**工程模拟**，不是生物潜意识，也不声称 AI 有内心。
+> 心理学在这里是设计骨架，不是「AI 真的有潜意识」的证明。
+
+---
+
+## 30 秒跑起来
+
+要求：Python ≥ 3.11，无第三方依赖。
 
 ```bash
-git clone <this-repo> implicit-layer
+git clone https://github.com/ab2836304651/implicit-layer
 cd implicit-layer
 
-# 1. 离线自检（60 项：33 核心 + 19 EC + 5 发言者/消息源，不需要模型、不需要宿主）
+# 1. 离线自检（60 项：33 核心 + 19 EC + 5 发言者/消息源）
 python implicit_layer.py --self-test
 
-# 2. 离线全链路 demo（build → detect → awaken → 人工批准 → integrate）
+# 2. 离线全链路 demo（不依赖模型、不依赖聊天宿主）
 python demo/run_demo.py
 ```
 
-预期输出：
+预期：
 
 ```text
 结果：PASS=60 FAIL=0 SKIP=0
 结果：demo 全链路 PASS（build → detect → awaken → approve → integrate）
 ```
 
-自检包含 **33 项核心 + 19 条 EC（情绪条件化型）用例 + 5 项发言者/消息源断言**（共 60 个断言）。
-
-demo 数据全部是合成的（`demo/data/events.jsonl`），不含任何真实聊天记录。
+demo 数据全部是合成的，不含任何真实聊天记录。
 
 ---
 
-## 四步机制
+## 装进麦麦（作为插件）
 
-| 步骤 | 做什么 | 落点 |
-|---|---|---|
-| **内隐** | 从体验流找 ≥3 次反复出现、且未被经验库覆盖的行为模式；存证据 + 可选推测（标 speculative） | `implicit_sealed.jsonl`（**永不注入**） |
-| **行为** | 把模式剥成「情境-倾向」派生句，写进经验库 | `self_knowledge.jsonl`（宿主已有的注入链） |
-| **触发** | 扫入站消息，检测「有人明确指出这个模式」；逐字核对 quote | `detect` 子命令 |
-| **觉察/和解** | 生成一句第一人称承认（只承认行为、不解释原因），构造提案；人批准后标记 integrated | `awaken` / `integrate` |
+本仓根目录同时是一个 **MaiBot 插件**（`plugin.py` + `_manifest.json`），自包含运行：
 
-```text
-sealed ──detect──→ surfaced ──awaken──→ awakened ──批准后 integrate──→ integrated
-   │                   │                    │
-   └─────retired───────┴───(行为无变化)──→ performative
-```
-
----
-
-## 作为麦麦插件安装
-
-本仓根目录同时是一个 MaiBot 插件（`plugin.py` + `_manifest.json`），自包含运行：
-
-1. 从麦麦插件中心安装，或把整个仓复制到
+1. 从麦麦插件中心安装（已提交审核），或把整个仓复制到
    `…/modules/MaiBot/plugins/github.ab2836304651.implicit_layer/`；
 2. 复制 `config.example.toml` 为 `config.toml`（**不要提交**），至少填写：
-   - `[plugin] owner_user_id`：你的 user_id（confirm / relabel / approve 只认这个 ID）；
-   - `[llm]`：OpenAI 兼容端点、Key、模型名（build / detect / awaken 需要模型）；
+
+   | 配置 | 作用 |
+   |---|---|
+   | `[plugin] owner_user_id` | 你的 user_id；confirm / relabel / approve 只认这个 ID |
+   | `[llm]` | OpenAI 兼容端点、Key、模型名；build / detect / awaken 需要模型 |
+
 3. 重启麦麦或热重载插件；
 4. 在 QQ 里发 `/implicit status`。
 
 常用命令：
 
-```text
-/implicit status                  # 计数、数据目录、定时开关
-/implicit build [天]              # 体验流 → 内隐候选（默认 3 天）
-/implicit detect [天]             # 检测「有人指出模式」
-/implicit list                    # 列出内隐条目（不含原文细节）
-/implicit awaken                  # 为 surfaced 条目生成承认 + 提案
-/implicit approve <prop_id>       # 主人批准（只改本地提案状态）
-/implicit integrate <prop_id>     # 批准后关闭条目
-/implicit confirm <imp_id>        # 主人确认 EC 的 conditioning
-/implicit relabel <imp_id> <habit|emotional_conditioning>
-```
+| 命令 | 作用 |
+|---|---|
+| `/implicit status` | 计数、数据目录、定时开关 |
+| `/implicit build [天]` | 体验流 → 内隐候选（默认 3 天） |
+| `/implicit detect [天]` | 检测「有人指出模式」 |
+| `/implicit list` | 列出内隐条目（不含原文细节） |
+| `/implicit awaken` | 为 surfaced 条目生成承认 + 提案 |
+| `/implicit approve <id>` | 主人批准（只改本地提案状态） |
+| `/implicit integrate <id>` | 批准后关闭条目 |
+| `/implicit confirm <id>` | 主人确认 EC 的 conditioning |
+| `/implicit relabel <id> <type>` | 主人改模式类型 |
 
 **自包含说明**：
 
 - 插件自己挂 hook 采集最小体验流，不依赖 `qqq.self`；
-- 提案默认写到插件数据目录的 `proposals/`，`/implicit approve` 只改本地提案状态，
-  **不会修改任何人的人格文件**；
-- 如果已安装 `qqq.laputa`，把 `[data] laputa_dir` 指向它的插件目录，即可复用它的提案链/面板。
+- 提案默认写到插件数据目录的 `proposals/`；`approve` 只改本地状态，**不会修改任何人的人格文件**；
+- 如果已安装 `qqq.laputa`，把 `[data] laputa_dir` 指向它的插件目录，即可复用它的提案链。
+
+---
+
+## 接入其他宿主
+
+核心只认 **JSONL + 纯函数**。接一个新宿主，只需要实现 `docs/host-contract.md` 里的八个能力：
+
+事件采集、当前场景、消息核对、人格文件、注入、提案、模型、时间。
+
+宿主差异提醒：
+
+- **注入形态**：DSH 是系统提示段（`PromptSection`），麦麦是插一条消息；核心只产出文本块，怎么挂由适配器决定。
+- **叙事版本**：如果宿主已有人格版本/提案/回滚（例如 `dsh-laputa`），直接用它，不要再造第二套。
+- **身份**：核心不解析群号/会话 ID；`speaker_id` / `speaker_is_owner` 由适配器核实后传入，缺失按「非主人」处理。
+
+---
 
 ## 目录
 
@@ -103,84 +133,44 @@ plugin.py                  麦麦插件入口（hook 采集 + /implicit 命令�
 _manifest.json             麦麦插件清单（manifest v2）
 implicit_proposal_store.py 插件内置的本地提案链（文件系统）
 config.example.toml        插件配置示例（复制为 config.toml，不要提交）
-schema/                    输入事件、经验库、叙事提案三份 JSON Schema
-demo/
-  data/events.jsonl        合成体验流（4 条：3 条模式证据 + 1 条触发）
-  fixtures/                build / awaken 的离线模型响应
-  host_stub/               参考适配器：最小 proposal_store（本地 JSON）
-  run_demo.py              全链路离线演示与断言
-docs/
-  design.md                机制、阈值、状态机、已知限制
-  host-contract.md         适配契约：事件/经验/提案/注入/隔离
+schema/                    体验事件、经验库、叙事提案三份 JSON Schema
+demo/                      合成事件 + 离线 fixtures + 全链路演示
+docs/design.md             机制、阈值、状态机、已知限制
+docs/host-contract.md      适配契约：事件/经验/提案/注入/隔离
+FORK.md                    给 fork 的人：停在哪、为什么停、还剩什么
 ```
 
 ---
 
-## 接入一个宿主（fork 指南）
-
-只需要做四件事，**不要改内隐层的核心规则**：
-
-1. **采集事件**：每轮写一条 `ExperienceEvent` 到 JSONL（字段见 `schema/experience_event.schema.json`）。
-   最低需要 `id / at / scene / context / happened / my_action`。
-2. **提供注入链**：只注入经验库里的派生句；**MUST NEVER** 注入 `implicit_sealed.jsonl`、
-   `hypothesis_speculative`、`conditioning`、`similarity_basis`。
-3. **提供提案链**：实现 `docs/host-contract.md` 里的 4 个函数，或直接复用宿主已有的提案 API。
-   批准必须由人完成，本仓不自动批准、不自动发布。
-4. **配置路径与模型**（环境变量，全部可选）：
-
-| 变量 | 用途 | 默认 |
-|---|---|---|
-| `IMPLICIT_DATA_DIR` | 数据目录（events / knowledge / sealed） | `<repo>/data` |
-| `IMPLICIT_EVENTS` | 体验流路径 | `$IMPLICIT_DATA_DIR/events.jsonl` |
-| `IMPLICIT_KNOWLEDGE` | 经验库路径 | `$IMPLICIT_DATA_DIR/self_knowledge.jsonl` |
-| `IMPLICIT_IMPLICIT` | 内隐档案路径 | `$IMPLICIT_DATA_DIR/implicit_sealed.jsonl` |
-| `IMPLICIT_HOST_PLUGIN_DIR` | 宿主插件目录（内含 `proposal_store.py`） | `demo/host_stub` |
-| `IMPLICIT_HOST_DATA_DIR` | 宿主人格/提案数据目录 | `demo/host_stub/data` |
-| `IMPLICIT_MESSAGES_DB` | 宿主消息库（逐字核对 quote 用） | `$IMPLICIT_DATA_DIR/messages.db` |
-| `IMPLICIT_OWNER_ID` | 主人 ID（用于把触发原话对回真实消息） | 空（不认主人，保守） |
-| `IMPLICIT_OWNER_ROLE` | 主人角色名 | `owner` |
-| `IMPLICIT_LLM_BASE_URL` / `_API_KEY` / `_MODEL` | 模型端点 | 未设置则必须用 `--llm-fixture` |
-
-> 大多数参数也可以直接用命令行覆盖（`--events` / `--knowledge` / `--out` / `--db` / `--plugin-dir` 等）。
-
-### 宿主差异提醒
-
-- **注入形态**：有的宿主是系统提示段（DSH 的 PromptSection），有的是插一条消息（maibot）。
-  内隐层只产出**文本块**，怎么挂由适配器决定；不要把某一种宿主的插入逻辑写进核心。
-- **叙事版本**：如果宿主已有人格版本/提案/回滚（例如 dsh-laputa），直接用它。
-  本仓的 `narrative_proposal` 只是字段参考，不是第二套版本机制。
-- **身份与场景**：核心不解析群号/会话 ID 的格式；`scene/context` 由适配器填好再传。
-
-完整契约见 [`docs/host-contract.md`](docs/host-contract.md)。
-
----
-
-## 硬规则（MUST / MUST NEVER）
+## 硬规则
 
 - **MUST** 让每条内隐记录都能点回真实事件；quote 必须逐字，校验不过一律拒绝。
 - **MUST** 只让人批准叙事变更；`MISSION` / `REDLINE` 永不进 AI 提案。
-- **MUST** 保持内隐档案与注入面隔离：代码层「不注入」不等于「模型读不到」，
-  **MUST NEVER** 提供任何读取 `implicit_sealed.jsonl` 的工具 / MCP / 检索入口。
+- **MUST** 把发言者身份交给宿主核实；缺失或未核实一律按「非主人」处理，不默认主人。
+- **MUST NEVER** 提供任何读取 `implicit_sealed.jsonl` 的工具 / MCP / 检索入口。
 - **MUST NEVER** 让模型写「为什么」（因果、内心、渴望、阴影、潜意识等解释词）。
 - **MUST NEVER** 把推测当事实、把内隐原文写进提案正文或经验句。
 
 ---
 
-## 已知差距（诚实声明）
+## 已知边界
 
-- 已实现 **v0.1 两类模式**：`habit`（跨时间/跨场景）与 `emotional_conditioning`（结构判据 + 人工确认）；
-  60/60 自检覆盖 33 项核心 + 19 条 EC + 5 项发言者/消息源断言。
-- **未实现**：`threat` 压制熟练行为、生成参数层（设计 §2.7.8/§2.7.9，属 v2 候选）。
-- `build` 的产出可能在同一批事件上漂移（模型每次选的模式可能不同）；v0.1 靠按天跑 + 相似度合并收敛。
-- `detect` 只看事件摘要（`happened`），不是原始消息；可能漏掉被压缩的指认。
-- 群聊说话人身份依赖宿主消息库；对不上就按「非主人」处理（保守，会漏触发）。
-- EC 的「情境是否真的类似」「反应是否真的异常」**不由机器判定**；结构校验只保证证据纪律，
-  必须靠 `confirm` 由人确认。
+- **不是生物潜意识**，也没有神经机制；只模拟行为与叙事层。
+- **不是自动人格修改**：承认之后仍要人批准；本仓不提供自动发布路径。
+- **EC 的「情境是否真的类似」「反应是否真的异常」不由机器判定**；结构校验只保证证据纪律，必须靠 `confirm` 由人确认。
+- **未实现**：`threat` 压制熟练行为、生成参数层、EC 自动语义相似判定。
+- **数据少**：生产环境只有少量封存条目与经验；长期行为是否真的变化，还没有盲评数据。
 
 ---
 
-## 来源与许可
+## 给 fork 的人
 
-本项目是从 [麦麦（MaiBot）](https://github.com/Mai-with-u/MaiBot) 陪伴 Agent 的自我层研究中抽出的可移植骨架，
-设计受 [diva-dsh](https://github.com/ProjectViVy/diva-dsh) 的「所有权 / 提案审批 / 版本回滚 / 失败关闭」启发。
-MIT License，见 [`LICENSE`](LICENSE)。
+如果你打算接手或改造成 DSH / Claude Code 适配：先读 [`FORK.md`](FORK.md)。
+里面写了我们停在哪、为什么停、还剩哪些问题，以及哪些边界不要为了「跑通」而放宽。
+
+---
+
+## 许可
+
+MIT，见 [`LICENSE`](LICENSE)。设计受 [diva-dsh](https://github.com/ProjectViVy/diva-dsh) 的
+「所有权 / 提案审批 / 版本回滚 / 失败关闭」启发。
