@@ -1,6 +1,6 @@
 {
   "manifest_version": 2,
-  "id": "github.ab2836304651.implicit-layer",
+  "id": "github.ab2836304651.implicit_layer",
   "plugin_type": "data",
   "version": "0.1.0",
   "name": "内隐旁路（Implicit Layer）",

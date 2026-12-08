@@ -67,7 +67,7 @@ sealed ──detect──→ surfaced ──awaken──→ awakened ──批�
 本仓根目录同时是一个 MaiBot 插件（`plugin.py` + `_manifest.json`），自包含运行：
 
 1. 从麦麦插件中心安装，或把整个仓复制到
-   `…/modules/MaiBot/plugins/github.ab2836304651.implicit-layer/`；
+   `…/modules/MaiBot/plugins/github.ab2836304651.implicit_layer/`；
 2. 复制 `config.example.toml` 为 `config.toml`（**不要提交**），至少填写：
    - `[plugin] owner_user_id`：你的 user_id（confirm / relabel / approve 只认这个 ID）；
    - `[llm]`：OpenAI 兼容端点、Key、模型名（build / detect / awaken 需要模型）；
