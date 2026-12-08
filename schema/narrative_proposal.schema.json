@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:implicit-layer:schema:narrative_proposal",
+  "title": "NarrativeProposal（叙事变更提案）",
+  "description": "学 AutoDream v2：一次做梦最多一条提案，只能「往某个文件末尾追加一行」；白名单只有 IDENTITY/RELATIONSHIP/DREAM/DARK；quote 必须逐字引用主人原话；批准只能由人进行；批准后生成新 revision，可回滚。注意 kind 的 enum 故意不含 MISSION/REDLINE——这是代码层拒绝的第一道。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "proposal_id",
+    "created_at",
+    "persona_id",
+    "kind",
+    "perspective",
+    "append_line",
+    "quote",
+    "quote_source",
+    "evidence",
+    "status"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "proposal_id": {
+      "type": "string",
+      "pattern": "^prop_[A-Za-z0-9_-]+$",
+      "description": "提案 ID。"
+    },
+    "created_at": { "type": "string", "format": "date-time" },
+    "persona_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*$"
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["IDENTITY", "RELATIONSHIP", "DREAM", "DARK"],
+      "description": "白名单。MISSION/REDLINE 永不进 AI 提案，因此不在 enum 内。"
+    },
+    "perspective": {
+      "type": "string",
+      "enum": ["first", "second"],
+      "description": "提案目标是哪一版叙事（A 第一人称 / B 第二人称）。"
+    },
+    "append_line": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "pattern": "^[^\\r\\n]+$",
+      "description": "只允许一行：不得包含换行。禁止重写、删除、替换既有内容。"
+    },
+    "quote": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "description": "主人原话的逐字引用。MUST 与原文逐字一致，不得转述、不得改写。"
+    },
+    "quote_source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session", "message_id"],
+      "description": "原话来源，用于逐字核对。",
+      "properties": {
+        "session": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "message_id": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(evt|exp)_[A-Za-z0-9_-]+$"
+      },
+      "minItems": 1,
+      "uniqueItems": true,
+      "description": "支持这条提案的体验事件/经验条目 ID。"
+    },
+    "rationale": {
+      "type": "string",
+      "maxLength": 2000,
+      "description": "为什么提议追加这一行（给主人审阅用，不是发布理由）。"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["pending", "approved", "rejected"],
+      "description": "审批状态。只有人能把 pending 改成 approved/rejected。"
+    },
+    "reviewed_by": {
+      "type": "string",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "批准人标识（宿主的主人角色）。只能是人类写入，没有自动发布路径。"
+    },
+    "reviewed_at": { "type": "string", "format": "date-time" },
+    "rejection_reason": {
+      "type": "string",
+      "maxLength": 1000,
+      "description": "拒绝原因（用于统计被拒原因分布）。"
+    },
+    "applied_revision": {
+      "type": ["integer", "null"],
+      "minimum": 1,
+      "description": "批准后生成的 laputa 修订号；未批准/拒绝时为 null。"
+    },
+    "file_sha256_before": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "提案生成时目标文件哈希，用于验证「未批准前叙事文件哈希不变」。"
+    }
+  }
+}

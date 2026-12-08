@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:implicit-layer:schema:experience_event",
+  "title": "ExperienceEvent（体验流记录）",
+  "description": "自我层最短时间尺度的底面：只记行为与在意的事，不记情绪。宿主每轮写一条到自己的事件流（JSONL）；不进入长期上下文，只在内隐提炼与按需检索时使用。MUST NOT 增加 emotion/心情字段。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "turn_id",
+    "at",
+    "scene",
+    "context",
+    "evidence",
+    "privacy"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "记录协议版本。结构不兼容变更时递增。"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^evt_[A-Za-z0-9_-]+$",
+      "description": "体验事件 ID，全局唯一。建议 evt_<epoch_ms>_<short_uuid>。"
+    },
+    "turn_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "逻辑轮次 ID。同一轮内 planner 决策、replyer 生成、实际发送共用同一个 turn_id，用于 T3 对账（事件数 vs 逻辑轮数）。优先取宿主 logical_turn_id；取不到再自生成。"
+    },
+    "turn_id_source": {
+      "type": "string",
+      "enum": ["logical_turn_id", "synthesized"],
+      "description": "turn_id 的来源：logical_turn_id=宿主绑定值；synthesized=T3 自生成。用于 T3 对账时区分口径、评估宿主字段可得性。"
+    },
+    "at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "事件发生时间（RFC 3339，带时区偏移）。"
+    },
+    "scene": {
+      "type": "string",
+      "enum": ["group", "private", "event"],
+      "description": "场景类型：群聊 / 私聊 / 系统事件（主动任务、定时唤起等）。"
+    },
+    "context": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "场景标识：群号、私聊对象 ID 或事件源 ID（与 session_id 中的路由键一致即可）。"
+    },
+    "context_name": {
+      "type": "string",
+      "maxLength": 128,
+      "description": "群名/对象昵称等人类可读名，仅辅助阅读。"
+    },
+    "participants": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 128 },
+      "uniqueItems": true,
+      "maxItems": 50,
+      "description": "本轮参与者（昵称或 user_id，实现二选一并在库内保持一致）。"
+    },
+    "happened": {
+      "type": "string",
+      "maxLength": 4000,
+      "description": "一句话摘要：本轮实际发生了什么（入站消息、事件、被拉回的旧话题）。允许为摘要器后续补写。"
+    },
+    "my_action": {
+      "type": "string",
+      "maxLength": 4000,
+      "description": "一句话说明：我说了什么/没说什么/调用了什么。允许为摘要器后续补写。"
+    },
+    "open_loops": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 500 },
+      "maxItems": 20,
+      "description": "未闭合的事：答应过的事、悬念、待说的事项。"
+    },
+    "planner": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "本轮 planner 调用的机械快照（来自 maisaka.planner.before_request / after_response 钩子载荷）。",
+      "required": ["invoked"],
+      "properties": {
+        "invoked": { "type": "boolean", "description": "本轮是否调用 planner。" },
+        "request_kind": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "planner 请求类型（通常为 planner；子代理为 sub_agent）。"
+        },
+        "selected_history_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "钩子载荷 selected_history_count。"
+        },
+        "built_message_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "实际发送给模型的消息条数。"
+        },
+        "tool_calls": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "uniqueItems": true,
+          "description": "planner 本轮实际调用的工具名列表（从 output_items 抽取）。"
+        },
+        "decision_text": {
+          "type": "string",
+          "maxLength": 8000,
+          "description": "planner 可见正文（可选）。可能含长分析，T3 可用阈值截断并标记。"
+        }
+      }
+    },
+    "reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "本轮 replyer 生成与实际发送的机械快照（来自 maisaka.replyer.after_response / send_service.after_send）。",
+      "required": ["invoked"],
+      "properties": {
+        "invoked": { "type": "boolean", "description": "本轮是否调用 replyer。" },
+        "reply_message_id": {
+          "type": "string",
+          "maxLength": 255,
+          "description": "被回复的消息 ID；无目标时为空字符串。"
+        },
+        "response": {
+          "type": "string",
+          "maxLength": 8000,
+          "description": "replyer 生成的可见正文（可选，超长截断并标记）。"
+        },
+        "segments": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "断句后的最终分段（来自 maisaka.reply.after_split）。"
+        },
+        "sent": {
+          "type": "boolean",
+          "description": "是否实际发送成功（来自 send_service.after_send 的 sent 字段）。"
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "回溯锚点。MUST 至少给 session；message_ids 用于把事件点回真实消息。",
+      "required": ["session"],
+      "properties": {
+        "session": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "会话 ID（钩子载荷 session_id）。"
+        },
+        "message_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 255 },
+          "uniqueItems": true,
+          "description": "本轮涉及的消息 ID（入站、被回复、实际发出）。"
+        },
+        "seq": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "description": "可选：mai_messages 表自增主键序列。插件钩子拿不到，由离线回填脚本补。"
+        },
+        "from": {
+          "type": "string",
+          "format": "date-time",
+          "description": "本轮时间窗口起点。"
+        },
+        "to": {
+          "type": "string",
+          "format": "date-time",
+          "description": "本轮时间窗口终点。"
+        }
+      }
+    },
+    "privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "敏感信息过滤状态。T3 成功标准 3：密钥/手机号/证件号不入库。",
+      "required": ["sanitized", "redacted_fields"],
+      "properties": {
+        "sanitized": {
+          "type": "boolean",
+          "description": "本条记录是否已通过敏感信息过滤。写入前 MUST 为 true。"
+        },
+        "redacted_fields": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "uniqueItems": true,
+          "description": "被脱敏的字段路径（如 response、happened），用于审计过滤是否真的生效。"
+        }
+      }
+    },
+    "source": {
+      "type": "string",
+      "enum": ["runtime", "backfill"],
+      "default": "runtime",
+      "description": "runtime = T3 钩子实时写入；backfill = 离线脚本从日志/数据库回填。"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "本记录落盘时间。"
+    }
+  }
+}

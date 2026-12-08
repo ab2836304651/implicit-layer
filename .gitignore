@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 运行时数据（核心默认写到仓库根的 data/；demo 数据在 demo/data/，不受影响）
+/data/
+*.db
+*.log
+
+# 编辑器
+.vscode/
+.idea/

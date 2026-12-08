@@ -1,0 +1,23 @@
+{
+  "implicits": [
+    {
+      "pattern": "在被要求当场跑工具、而工具报错时，我倾向先说是哪一步卡住，再换个方式把结果补上",
+      "pattern_tags": {
+        "scene": "group",
+        "room": "demo-room-alpha",
+        "topic": "工具报错"
+      },
+      "hypothesis_speculative": null,
+      "cues": ["又找借口", "你就直说不行", "每次都这样", "又来了"],
+      "derived_experience": {
+        "situation": "在被要求当场跑工具、而工具报错时",
+        "tendency": "我倾向先说是哪一步卡住，再换个方式把结果补上"
+      },
+      "evidence": [
+        {"id": "evt_demo_001", "quote": "卡在第一步，命令没跑起来"},
+        {"id": "evt_demo_002", "quote": "是环境这一步没通"},
+        {"id": "evt_demo_003", "quote": "报错在哪一行"}
+      ]
+    }
+  ]
+}
