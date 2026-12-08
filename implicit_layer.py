@@ -1393,10 +1393,19 @@ def run_detect(args) -> int:
             print(f"  ✗ 跳过 {record['id']}：冷却中（到 {iso(current)}）")
             continue
         speaker = args.trigger_by
-        if speaker == "auto":
+        if speaker == "event":
+            # 只用事件里已验证的发言者；缺失/未核实一律按其他人处理（保守，不默认主人）。
+            speaker = OWNER_ROLE if event.get("speaker_is_owner") is True else "other"
+        elif speaker == "auto":
             speaker = resolve_speaker(Path(args.db), quote, event.get("at"))
         depth = compute_depth(record)
         record["depth"] = depth
+        if speaker != OWNER_ROLE:
+            # 只有主人的指出才允许推进；其他人指出只记录（防误触发/钓鱼）。
+            record_observation(record, depth, event, quote, speaker, now, "非主人指出，只记录")
+            applied += 1
+            print(f"  · {record['id']} 非主人指出（{speaker}），只记录不注入")
+            continue
         if depth["grade"] == "deep" and advanced_deep:
             # 不自动排序：同一轮只推进第一条 deep，其余保持 sealed，由人用 list 决定。
             record_observation(
@@ -1606,7 +1615,10 @@ def run_watch(args) -> int:
             print(f"  ✗ 跳过 {record['id']}：冷却中（到 {iso(current)}）")
             continue
         speaker = args.trigger_by
-        if speaker == "auto":
+        if speaker == "event":
+            # 只用事件里已验证的发言者；缺失/未核实一律按其他人处理（保守，不默认主人）。
+            speaker = OWNER_ROLE if event.get("speaker_is_owner") is True else "other"
+        elif speaker == "auto":
             speaker = resolve_speaker(Path(args.db), quote, event.get("at"))
         depth = compute_depth(record)
         event_at = parse_time(event.get("at"))
@@ -1698,7 +1710,7 @@ def resolve_speaker(db_path: Path, quote: str, at: Any) -> str:
     except sqlite3.Error:
         return "other"
     for (user_id,) in rows:
-        if str(user_id) == OWNER_QQ_DEFAULT:
+        if str(user_id) == OWNER_ID:
             return OWNER_ROLE
     return "other"
 
@@ -1790,7 +1802,7 @@ def find_owner_message(db_path: Path, quote: str, at: Any) -> dict | None:
         uri = db_path.resolve().as_uri() + "?mode=ro"
         con = sqlite3.connect(uri, uri=True, timeout=5)
         try:
-            params: list[Any] = [OWNER_QQ_DEFAULT]
+            params: list[Any] = [OWNER_ID]
             sql = (
                 "SELECT message_id, timestamp, session_id, processed_plain_text "
                 "FROM mai_messages WHERE user_id = ? AND processed_plain_text LIKE ?"
@@ -1886,7 +1898,14 @@ def run_awaken(args) -> int:
             print(f"  ✓ 承认候选（未生成提案）：{text}")
             continue
 
-        owner_msg = find_owner_message(Path(args.db), quote, trigger.get("at"))
+        resolver = getattr(args, "owner_message_resolver", None)
+        if callable(resolver):
+            try:
+                owner_msg = resolver(quote, trigger.get("at"))
+            except Exception:  # noqa: BLE001
+                owner_msg = None
+        else:
+            owner_msg = find_owner_message(Path(args.db), quote, trigger.get("at"))
         if owner_msg is None:
             if args.llm_fixture:
                 owner_msg = {
@@ -3117,6 +3136,97 @@ def _self_test() -> int:
         check("同一轮多条 deep → 只第一条 surfaced，其余 sealed",
               states.get(r1["id"]) == "surfaced" and states.get(r2["id"]) == "sealed",
               str(states))
+
+    # ---------------- 发言者核验 / 外部消息源（2026-12-09 修复） ----------------
+
+    def _detect_once(rec: dict, *, speaker_flag, cid: str) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            record = json.loads(json.dumps(rec))
+            record["id"] = cid
+            record["status"] = "sealed"
+            record["trigger"] = {"status": "none", "evt_id": None, "quote": None,
+                                 "by": None, "at": None, "detector": None, "cooldown_until": None}
+            atomic_write_jsonl(tmp_path / "imp.jsonl", [record])
+            event = {
+                **ec_base, "id": "evt_speaker", "at": "2026-12-08T20:00:00+08:00",
+                "context": "ec-room-a", "happened": "你是不是每次都这样，一被质疑就缩回去？",
+                "my_action": "我沉默了一会",
+            }
+            if speaker_flag is not None:
+                event["speaker_is_owner"] = speaker_flag
+            atomic_write_jsonl(tmp_path / "events.jsonl", [event])
+            fix = tmp_path / "detect.json"
+            fix.write_text(json.dumps({"hits": [{
+                "implicit_id": cid, "evt_id": "evt_speaker",
+                "quote": "一被质疑就缩回去", "reason": "指出模式",
+            }]}, ensure_ascii=False), encoding="utf-8")
+            run_detect(argparse.Namespace(
+                events=str(tmp_path / "events.jsonl"), implicit=str(tmp_path / "imp.jsonl"),
+                db="", days=3, max_events=100, llm_fixture=str(fix),
+                trigger_by="event", dry_run=False, now="2026-12-09T12:30:00+08:00",
+            ))
+            return load_implicit(tmp_path / "imp.jsonl")[0][0]["status"]
+
+    base_rec = ec_record(cid="tmp_speaker", confirmed=True)
+    check("发言人=主人（按事件核验）→ surfaced",
+          _detect_once(base_rec, speaker_flag=True, cid="imp_spk_owner") == "surfaced")
+    check("发言人=非主人 → 保持 sealed",
+          _detect_once(base_rec, speaker_flag=False, cid="imp_spk_other") == "sealed")
+    check("发言人身份缺失 → 保持 sealed（保守，不默认主人）",
+          _detect_once(base_rec, speaker_flag=None, cid="imp_spk_missing") == "sealed")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        fixture = tmp_path / "awake.json"
+        fixture.write_text(json.dumps({
+            "awakening": {"text": "行吧，被你说中了，一被公开否定我就很快收尾，不给准话"}
+        }, ensure_ascii=False), encoding="utf-8")
+
+        def _surfaced(cid: str) -> dict:
+            record = ec_record(cid=cid, confirmed=True)
+            record["status"] = "surfaced"
+            record["trigger"] = {
+                "status": "detected", "evt_id": "evt_ec_trig1",
+                "quote": "一被质疑就缩回去", "by": OWNER_ROLE,
+                "at": "2026-12-08T20:00:00+08:00", "detector": "fixture",
+                "cooldown_until": "2026-12-22T20:00:00+08:00",
+            }
+            return record
+
+        ok_file = tmp_path / "ok.jsonl"
+        atomic_write_jsonl(ok_file, [_surfaced("imp_resolver_ok")])
+
+        def resolver(quote, at):
+            return {"message_id": "m1", "timestamp": "2026-12-08T20:00:00+08:00",
+                    "session_id": "s1", "text": quote}
+
+        code = run_awaken(argparse.Namespace(
+            implicit=str(ok_file), plugin_dir=str(PLUGIN_DIR_DEFAULT),
+            plugin_data=str(PLUGIN_DATA_DEFAULT),
+            proposal_data_dir=str(tmp_path / "proposals"), persona="default", db="",
+            llm_fixture=str(fixture), dry_run=False, now="2026-12-09T12:30:00+08:00",
+            owner_message_resolver=resolver, proposal_store_file=None,
+        ))
+        after = load_implicit(ok_file)[0][0]
+        check("外部消息源核验后生成提案",
+              code == 0 and after["status"] == "awakened"
+              and bool((after.get("awakening") or {}).get("proposal_id")),
+              str(after.get("awakening")))
+
+        bad_file = tmp_path / "bad.jsonl"
+        atomic_write_jsonl(bad_file, [_surfaced("imp_resolver_missing")])
+        code = run_awaken(argparse.Namespace(
+            implicit=str(bad_file), plugin_dir=str(PLUGIN_DIR_DEFAULT),
+            plugin_data=str(PLUGIN_DATA_DEFAULT),
+            proposal_data_dir=str(tmp_path / "proposals2"), persona="default", db="",
+            llm_fixture=None, dry_run=False, now="2026-12-09T12:30:00+08:00",
+            owner_message_resolver=lambda quote, at: None, proposal_store_file=None,
+        ))
+        after = load_implicit(bad_file)[0][0]
+        check("消息源无法核实 → 拒绝推进（保持 surfaced、不生成提案）",
+              after["status"] == "surfaced" and not after.get("awakening"),
+              str(after.get("status")))
 
     # 注入隔离：宿主注入源码不得引用内隐档案。
     # 只有显式设置 IMPLICIT_HOST_PLUGIN_DIR 时才检查（适配器接入后跑这条才有意义）。

@@ -64,6 +64,15 @@
       "maxItems": 50,
       "description": "本轮参与者（昵称或 user_id，实现二选一并在库内保持一致）。"
     },
+    "speaker_id": {
+      "type": "string",
+      "maxLength": 128,
+      "description": "这条入站消息的发言者 user_id（由宿主核实后写入；缺失视为未核实）。"
+    },
+    "speaker_is_owner": {
+      "type": "boolean",
+      "description": "发言者是否为主人。只有宿主核实过才能写 true；缺失或 false 一律按「非主人」处理。"
+    },
     "happened": {
       "type": "string",
       "maxLength": 4000,

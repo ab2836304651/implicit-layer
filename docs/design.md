@@ -186,7 +186,7 @@ v1 优先做**检索加权**，而不是继续扩张派生句。
 - habit 单路径：build/detect/awaken/integrate、深度门槛、冷却、回滚、R1–R5 人工记录、冻结开关；
 - EC 路径：`pattern_type`、`conditioning`、`similarity_basis`、`confirm/unconfirm/relabel`、
   结构判据、人工闸门（主人 + `--yes`）、同一轮只推进第一条 deep；
-- 自检 **55/55**：33 项核心 + 22 个断言覆盖 19 条 EC 用例；
+- 自检 **60/60**：33 项核心 + 22 个断言覆盖 19 条 EC 用例 + 5 项发言者/消息源断言；
 - 注入隔离自检（宿主插件目录必须显式配置；未配置时该断言为空跑）。
 
 **尚未实现（v2 候选）**：

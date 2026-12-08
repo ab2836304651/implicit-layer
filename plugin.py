@@ -123,6 +123,7 @@ class ImplicitPlugin(MaiBotPlugin):
         self._refresh_paths()
         core.OWNER_ROLE = str(self.config.plugin.owner_role or "owner")
         core.OWNER_ID = str(self.config.plugin.owner_user_id or "")
+        core.OWNER_QQ_DEFAULT = core.OWNER_ID
         self._ensure_persona()
         self.ctx.logger.info(
             "[implicit] 已加载：data_dir=%s proposals=%s auto=%s",
@@ -143,6 +144,7 @@ class ImplicitPlugin(MaiBotPlugin):
         self._refresh_paths()
         core.OWNER_ROLE = str(self.config.plugin.owner_role or "owner")
         core.OWNER_ID = str(self.config.plugin.owner_user_id or "")
+        core.OWNER_QQ_DEFAULT = core.OWNER_ID
 
     def _refresh_paths(self) -> None:
         try:
@@ -157,6 +159,7 @@ class ImplicitPlugin(MaiBotPlugin):
             "knowledge": data_dir / str(self.config.data.knowledge_file or "self_knowledge.jsonl"),
             "proposals": data_dir / str(self.config.data.proposals_dir or "proposals"),
             "persona": data_dir / "personas" / PERSONA_ID / "IDENTITY.MD",
+            "messages": data_dir / "messages.jsonl",
         }
         for key in ("proposals", "persona"):
             self._paths[key].parent.mkdir(parents=True, exist_ok=True)
@@ -170,6 +173,55 @@ class ImplicitPlugin(MaiBotPlugin):
                 "不会修改你的人格设定。如果安装了 qqq.laputa，请在配置里把 laputa_dir 指过去。\n",
                 encoding="utf-8",
             )
+
+    def _append_message(self, record: dict) -> None:
+        """本地消息索引：只用于把触发原话逐字对回主人消息，不提供任何读取命令。"""
+        path = self._paths.get("messages")
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except Exception as exc:  # noqa: BLE001
+            self.ctx.logger.warning("[implicit] 消息索引写入失败：%s", exc)
+
+    def _resolve_owner_message(self, quote: str, at: Any) -> dict | None:
+        """在本地索引里找唯一一条主人消息；找不到或不止一条就返回 None（拒绝推进）。"""
+        owner = str(self.config.plugin.owner_user_id or "").strip()
+        if not owner or not quote:
+            return None
+        path = self._paths.get("messages")
+        if path is None or not path.is_file():
+            return None
+        when = core.parse_time(str(at)) if at else None
+        matches: list[dict[str, Any]] = []
+        for line in path.read_text(encoding="utf-8").splitlines()[-5000:]:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if str(record.get("user_id") or "") != owner:
+                continue
+            if quote not in str(record.get("text") or ""):
+                continue
+            if when is not None:
+                rec_time = core.parse_time(str(record.get("at") or ""))
+                if rec_time is None or abs((rec_time - when).total_seconds()) > 600:
+                    continue
+            matches.append(record)
+        if len(matches) != 1:
+            return None
+        record = matches[0]
+        return {
+            "message_id": str(record.get("message_id") or ""),
+            "timestamp": str(record.get("at") or ""),
+            "session_id": str(record.get("session_id") or ""),
+            "text": str(record.get("text") or ""),
+        }
 
     def _enabled(self) -> bool:
         try:
@@ -201,15 +253,27 @@ class ImplicitPlugin(MaiBotPlugin):
             text = text.strip() if isinstance(text, str) else ""
             if not text:
                 return
+            owner_id = str(self.config.plugin.owner_user_id or "").strip()
+            user_id = str(user_info.get("user_id") or "").strip()
             self._inbound[session_id] = {
                 "text": _sanitize(text),
                 "nickname": str(
                     user_info.get("user_cardname") or user_info.get("user_nickname") or ""
                 ).strip(),
+                "user_id": user_id,
+                "is_owner": bool(owner_id) and user_id == owner_id,
                 "message_id": str(payload.get("message_id") or ""),
                 "group_id": str(group_info.get("group_id") or ""),
                 "at": time.time(),
+                "at_iso": _iso_now(),
             }
+            self._append_message({
+                "message_id": self._inbound[session_id]["message_id"],
+                "user_id": user_id,
+                "session_id": session_id,
+                "text": self._inbound[session_id]["text"],
+                "at": self._inbound[session_id]["at_iso"],
+            })
             if len(self._inbound) > 200:
                 oldest = min(self._inbound, key=lambda key: self._inbound[key]["at"])
                 self._inbound.pop(oldest, None)
@@ -244,6 +308,8 @@ class ImplicitPlugin(MaiBotPlugin):
                 "scene": "group" if inbound["group_id"] else "private",
                 "context": inbound["group_id"] or sid,
                 "participants": [inbound["nickname"] or "对方", "角色"],
+                "speaker_id": inbound["user_id"],
+                "speaker_is_owner": inbound["is_owner"],
                 "happened": inbound["text"],
                 "my_action": f"回复：{_sanitize(text)}",
                 "evidence": {
@@ -320,7 +386,7 @@ class ImplicitPlugin(MaiBotPlugin):
             "days": days,
             "max_events": 400,
             "llm_fixture": None,
-            "trigger_by": str(self.config.plugin.owner_role or "owner"),
+            "trigger_by": "event",
             "dry_run": False,
             "now": None,
         })()
@@ -449,6 +515,7 @@ class ImplicitPlugin(MaiBotPlugin):
                 "persona": PERSONA_ID, "db": "", "llm_fixture": None,
                 "dry_run": False, "now": None,
                 "proposal_store_file": self._proposal_store_file(),
+                "owner_message_resolver": self._resolve_owner_message,
             })())
             return await reply(output[-1500:] or f"awaken 退出码={code}", code == 0)
 
