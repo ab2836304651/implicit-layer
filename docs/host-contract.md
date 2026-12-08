@@ -133,7 +133,7 @@ def find_proposal(data_dir, persona_id, proposal_id) -> tuple[Path, dict]: ...
 
 clone 后按顺序打勾：
 
-- [ ] `python implicit_layer.py --self-test` → `PASS=33 FAIL=0 SKIP=0`
+- [ ] `python implicit_layer.py --self-test` → `PASS=55 FAIL=0 SKIP=0`
 - [ ] `python demo/run_demo.py` → 全链路 PASS
 - [ ] 采集器能写出一条符合 schema 的事件
 - [ ] 派生经验能进入宿主经验库，且注入快照里能看到
@@ -142,4 +142,4 @@ clone 后按顺序打勾：
 - [ ] 批准后 revision 递增，且可回滚
 - [ ] 内隐原文、推测、conditioning 不出现在任何 prompt 快照里
 
-做到这 8 条，才算把这层接上了；只跑通 33/33 只证明核心逻辑没坏。
+做到这 8 条，才算把这层接上了；只跑通 55/55 只证明核心逻辑没坏。

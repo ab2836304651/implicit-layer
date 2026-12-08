@@ -108,6 +108,31 @@ DEEP_MIN_EVENTS = 3
 DEEP_MIN_SCENES = 2              # 跨 ≥2 场景或 ≥2 会话
 SCENES = ("group", "private", "event")
 
+# 两类模式（v0.1）。单值；旧记录缺字段一律按 habit 处理。
+PATTERN_TYPES = ("habit", "emotional_conditioning")
+EC_MIN_EVIDENCE = 2              # 1 conditioning + ≥1 response
+EC_MAX_PER_BUILD = 1             # 每次 build 最多新增 1 条 EC 候选（防钻低证据门槛）
+EC_SEVERITY_SIGNALS = (
+    "blame",                 # 指责 / 否定人格
+    "threat",                # 威胁 / 驱逐 / 拉黑 / 退群
+    "relationship_rupture",  # 关系断裂（绝交 / 分手 / 不再理）
+    "public_conflict",       # 公开冲突 / 被围攻
+    "humiliation",           # 公开羞辱
+)
+EC_REACTION_TYPES = ("avoid", "shorten", "emotion_word", "defense", "silence")
+EC_INDEPENDENT_SECONDS = 3600    # response 与 conditioning 同 context 时，至少相隔 1 小时
+# 模型不得用「我很受伤」这类自述充当严重度证据；严重度只看事件。
+EC_SELF_REPORT_WORDS = (
+    "我很受伤", "我很难过", "我害怕", "我委屈", "我很痛苦", "我受伤了",
+    "我很难受", "我心寒", "我很崩溃", "我受不了",
+)
+# similarity_basis 只写可观测相似点（同一角色/权威/话题/互动模式/群），
+# 不禁「角色」这类中性词；只禁因果与心理词。
+SIMILARITY_FORBIDDEN = (
+    "因为", "所以", "之所以", "是因为", "内心", "渴望", "害怕", "恐惧",
+    "阴影", "创伤", "潜意识", "压抑", "依恋", "缺乏安全感",
+)
+
 # 认知风格倾向（内隐通过行为与认知风格体现；不用精神分析标签）
 STYLE_HINTS = (
     "attention_shifting",    # 注意分配/转移
@@ -443,22 +468,40 @@ def validate_implicit_record(record: Any) -> list[str]:
     pattern = record.get("pattern")
     if not isinstance(pattern, str) or not (2 <= len(pattern) <= 500):
         problems.append("pattern 长度越界")
-    if not isinstance(record.get("source_events"), list) or len(record["source_events"]) < MIN_EVIDENCE:
-        problems.append(f"source_events 少于 {MIN_EVIDENCE} 条")
+    ptype = record.get("pattern_type") or "habit"
+    if ptype not in PATTERN_TYPES:
+        problems.append(f"pattern_type 非法：{ptype!r}")
+    min_evidence = EC_MIN_EVIDENCE if ptype == "emotional_conditioning" else MIN_EVIDENCE
+    events = record.get("source_events")
+    if not isinstance(events, list) or len(events) < min_evidence:
+        problems.append(f"source_events 少于 {min_evidence} 条")
     derived = record.get("derived")
     if not isinstance(derived, dict) or not derived.get("situation") or not derived.get("tendency"):
         problems.append("derived 缺 situation/tendency")
+    if ptype == "emotional_conditioning":
+        conditioning = record.get("conditioning")
+        if not isinstance(conditioning, dict):
+            problems.append("EC 缺 conditioning 块")
+        else:
+            event_id = str(conditioning.get("event_id") or "")
+            if not event_id or not any(
+                str(item.get("id")) == event_id for item in (events or [])
+            ):
+                problems.append("conditioning.event_id 不在 source_events 里")
+            if not str(conditioning.get("quote") or "").strip():
+                problems.append("conditioning.quote 为空")
+            signals = conditioning.get("severity_signals")
+            if not isinstance(signals, list) or not signals:
+                problems.append("conditioning.severity_signals 为空")
+        if not str(record.get("similarity_basis") or "").strip():
+            problems.append("EC 缺 similarity_basis")
     return problems
 
 
 # ---------------------------------------------------------------- 校验与清洗
 
 
-def compute_depth(record: dict) -> dict[str, Any]:
-    """「深刻、看似遗忘实则没忘」的可操作门槛：跨时间 + 足够证据 + 跨场景/会话。
-
-    provisional 条目只封存、记录观察，不注入、不生成承认；等数据累积到 deep 再说。
-    """
+def _depth_habit(record: dict) -> dict[str, Any]:
     events = record.get("source_events") or []
     times = [parse_time(item.get("at")) for item in events if item.get("at")]
     times = [when for when in times if when is not None]
@@ -476,10 +519,57 @@ def compute_depth(record: dict) -> dict[str, Any]:
     )
     return {
         "grade": "deep" if deep else "provisional",
+        "reason": "" if deep else "insufficient_depth",
+        "path": "habit",
         "span_days": span_days,
         "events": len(events),
         "scenes": len(scenes),
         "contexts": len(contexts),
+    }
+
+
+def _depth_emotional_conditioning(record: dict) -> dict[str, Any]:
+    events = record.get("source_events") or []
+    times = [parse_time(item.get("at")) for item in events if item.get("at")]
+    times = [when for when in times if when is not None]
+    span_days = (
+        round((max(times) - min(times)).total_seconds() / 86400, 1)
+        if len(times) >= 2
+        else 0.0
+    )
+    scenes = {str(item.get("scene")) for item in events if item.get("scene")}
+    contexts = {str(item.get("context")) for item in events if item.get("context")}
+    base = {
+        "path": "emotional_conditioning",
+        "span_days": span_days,
+        "events": len(events),
+        "scenes": len(scenes),
+        "contexts": len(contexts),
+    }
+    problems = _ec_structure_problems(record)
+    if problems:
+        return {"grade": "provisional", "reason": problems[0], **base}
+    conditioning = record.get("conditioning") or {}
+    if conditioning.get("confirmed_by") != OWNER_ROLE or not conditioning.get("confirmed_at"):
+        return {"grade": "provisional", "reason": "awaiting_human_confirmation", **base}
+    return {"grade": "deep", "reason": "", **base}
+
+
+def compute_depth(record: dict) -> dict[str, Any]:
+    """两条路径：habit（跨时间+跨场景）与 emotional_conditioning（结构+人工确认）。"""
+    ptype = record.get("pattern_type") or "habit"
+    if ptype == "habit":
+        return _depth_habit(record)
+    if ptype == "emotional_conditioning":
+        return _depth_emotional_conditioning(record)
+    return {
+        "grade": "provisional",
+        "reason": "unknown_pattern_type",
+        "path": "unknown",
+        "span_days": 0.0,
+        "events": len(record.get("source_events") or []),
+        "scenes": 0,
+        "contexts": 0,
     }
 
 
@@ -515,6 +605,124 @@ def _no_ngram_leak(needle: str, haystack: str, n: int = 8) -> bool:
     return True
 
 
+def _parse_when(value: Any) -> datetime | None:
+    return parse_time(str(value)) if value else None
+
+
+def _ec_structure_problems(record: dict) -> list[str]:
+    """EC 结构判据（设计 §2.7.4）。返回问题列表；空 = 结构通过。
+
+    只查角色、时间、场景、字面依据；不验证「两个情境是否真的类似」——
+    那由 similarity_basis + 人工 confirm 承担。
+    """
+    problems: list[str] = []
+    if record.get("pattern_type") != "emotional_conditioning":
+        return ["pattern_type 不是 emotional_conditioning"]
+    tags = record.get("pattern_tags") or {}
+    scene = tags.get("scene")
+    room = tags.get("room")
+    events = record.get("source_events") or []
+    conditioning = record.get("conditioning") or {}
+
+    cond_items = [e for e in events if e.get("role") == "conditioning"]
+    resp_items = [e for e in events if e.get("role") == "response"]
+    if not cond_items:
+        problems.append("缺 role=conditioning 的事件")
+    if not resp_items:
+        problems.append("缺 role=response 的事件")
+
+    cond_id = str(conditioning.get("event_id") or "")
+    main = next((e for e in cond_items if str(e.get("id")) == cond_id), None)
+    if main is None:
+        problems.append("conditioning.event_id 不在 conditioning 证据里")
+    elif str(conditioning.get("quote") or "") != str(main.get("quote") or ""):
+        problems.append("conditioning.quote 与主事件 evidence quote 不一致")
+
+    signals = conditioning.get("severity_signals")
+    if not isinstance(signals, list) or not signals:
+        problems.append("severity_signals 为空")
+    else:
+        bad = [str(s) for s in signals if s not in EC_SEVERITY_SIGNALS]
+        if bad:
+            problems.append(f"severity_signals 非法：{bad}")
+    severity_basis = str(conditioning.get("severity_basis") or "")
+    for word in EC_SELF_REPORT_WORDS:
+        if word in severity_basis:
+            problems.append("severity 用了自述感受，不是事件依据")
+            break
+
+    cond_times = [t for t in (_parse_when(e.get("at")) for e in cond_items) if t is not None]
+    cond_time = max(cond_times) if cond_times else None
+    cond_ctx = str((cond_items[0].get("context") if cond_items else "") or "")
+    resp_contexts = {str(e.get("context")) for e in resp_items}
+    for item in resp_items:
+        rid = str(item.get("id"))
+        if rid == cond_id or any(str(e.get("id")) == rid for e in cond_items):
+            problems.append("同一事件不能既当条件化又当反应")
+            break
+        if str(item.get("reaction_type") or "") not in EC_REACTION_TYPES:
+            problems.append(f"response.reaction_type 非法：{item.get('reaction_type')!r}")
+            break
+        when = _parse_when(item.get("at"))
+        if when is not None and cond_time is not None and when <= cond_time:
+            problems.append("response 必须严格晚于所有 conditioning 事件")
+            break
+        if str(item.get("context") or "") == cond_ctx and when is not None and cond_time is not None:
+            if (when - cond_time).total_seconds() < EC_INDEPENDENT_SECONDS:
+                problems.append("response 与 conditioning 同会话且不足 1 小时（同场即时反应）")
+                break
+        if scene and item.get("scene") != scene:
+            problems.append(f"response 场景 {item.get('scene')} ≠ 记录场景 {scene}")
+            break
+    if room and resp_items and str(room) not in resp_contexts:
+        problems.append(f"response 里没有所标主会话：{room}")
+
+    if len({str(e.get("id")) for e in events}) < EC_MIN_EVIDENCE:
+        problems.append(f"EC 证据不足 {EC_MIN_EVIDENCE} 条")
+    sim = str(record.get("similarity_basis") or "").strip()
+    if not sim:
+        problems.append("similarity_basis 为空")
+    else:
+        for word in SIMILARITY_FORBIDDEN:
+            if word in sim:
+                problems.append(f"similarity_basis 含因果/心理词「{word}」")
+                break
+    return problems
+
+
+def _evidence_item(item: Any, events_by_id: dict[str, dict], *, ec: bool) -> tuple[dict | None, str]:
+    """清洗一条证据；EC 额外保留 role / reaction_type。"""
+    if isinstance(item, str):
+        item = {"id": item, "quote": ""}
+    if not isinstance(item, dict):
+        return None, "证据不是对象"
+    evt_id = str(item.get("id") or "").strip()
+    quote = str(item.get("quote") or "").strip()
+    if not evt_id.startswith("evt_") or evt_id not in events_by_id:
+        return None, f"证据 ID 不存在（疑似编造）：{evt_id!r}"
+    if not _valid_quote(quote, events_by_id[evt_id]):
+        return None, f"证据 quote 不是事件 {evt_id} 的逐字片段"
+    source_event = events_by_id[evt_id]
+    cleaned = {
+        "id": evt_id,
+        "at": source_event.get("at"),
+        "quote": quote,
+        "scene": source_event.get("scene"),
+        "context": source_event.get("context"),
+    }
+    if ec:
+        role = str(item.get("role") or "").strip()
+        if role not in ("conditioning", "response"):
+            return None, f"EC 证据 role 非法：{role!r}"
+        cleaned["role"] = role
+        if role == "response":
+            reaction = str(item.get("reaction_type") or "").strip()
+            if reaction not in EC_REACTION_TYPES:
+                return None, f"response.reaction_type 非法：{reaction!r}"
+            cleaned["reaction_type"] = reaction
+    return cleaned, ""
+
+
 def validate_candidate(
     raw: Any,
     events_by_id: dict[str, dict],
@@ -531,6 +739,10 @@ def validate_candidate(
     cues = raw.get("cues")
     derived = raw.get("derived_experience")
     evidence = raw.get("evidence")
+    ptype = str(raw.get("pattern_type") or "habit").strip()
+    if ptype not in PATTERN_TYPES:
+        return None, warnings, f"pattern_type 非法：{ptype!r}"
+    ec = ptype == "emotional_conditioning"
 
     if not (2 <= len(pattern) <= 500):
         return None, warnings, "pattern 长度越界"
@@ -573,47 +785,89 @@ def validate_candidate(
     if not clean_cues:
         return None, warnings, "cues 全部非法"
 
-    if not isinstance(evidence, list) or len(evidence) < MIN_EVIDENCE:
-        return None, warnings, f"证据不足 {MIN_EVIDENCE} 条"
+    min_evidence = EC_MIN_EVIDENCE if ec else MIN_EVIDENCE
+    if not isinstance(evidence, list) or len(evidence) < min_evidence:
+        return None, warnings, f"证据不足 {min_evidence} 条"
     clean_evidence: list[dict] = []
-    seen: set[str] = set()
-    for item in evidence:
-        if isinstance(item, str):
-            item = {"id": item, "quote": ""}
-        if not isinstance(item, dict):
-            continue
-        evt_id = str(item.get("id") or "").strip()
-        quote = str(item.get("quote") or "").strip()
-        if not evt_id.startswith("evt_") or evt_id not in events_by_id:
-            return None, warnings, f"证据 ID 不存在（疑似编造）：{evt_id!r}"
-        if not _valid_quote(quote, events_by_id[evt_id]):
-            return None, warnings, f"证据 quote 不是事件 {evt_id} 的逐字片段"
+    seen: dict[str, str] = {}
+    for raw_item in evidence:
+        cleaned_item, reason = _evidence_item(raw_item, events_by_id, ec=ec)
+        if cleaned_item is None:
+            return None, warnings, reason
+        evt_id = cleaned_item["id"]
+        role = cleaned_item.get("role", "")
         if evt_id in seen:
+            if ec and role != seen[evt_id]:
+                return None, warnings, "同一事件不能既当条件化又当反应"
             continue
-        seen.add(evt_id)
-        source_event = events_by_id[evt_id]
-        clean_evidence.append(
-            {
-                "id": evt_id,
-                "at": source_event.get("at"),
-                "quote": quote,
-                # 存场景/会话用于「深刻度」判定（跨 ≥2 场景/会话才算 deep）
-                "scene": source_event.get("scene"),
-                "context": source_event.get("context"),
-            }
-        )
-    if len(clean_evidence) < MIN_EVIDENCE:
-        return None, warnings, f"去重后证据不足 {MIN_EVIDENCE} 条"
+        seen[evt_id] = role
+        clean_evidence.append(cleaned_item)
+    if len(clean_evidence) < min_evidence:
+        return None, warnings, f"去重后证据不足 {min_evidence} 条"
 
-    scenes = {events_by_id[e["id"]].get("scene") for e in clean_evidence}
-    if scenes != {scene}:
-        return None, warnings, f"证据跨场景：{sorted(scenes)} vs 标签 {scene}"
-    if room:
-        # 「深刻」要求跨场景：允许证据来自多个群/会话，但主群必须在证据里。
-        # （T4 的经验记录校验不检查 evidence 与 room 一致，可以安全放宽。）
-        contexts = {str(events_by_id[e["id"]].get("context")) for e in clean_evidence}
-        if str(room) not in contexts:
-            return None, warnings, f"证据里没有所标主群/会话：{room}（实际 {sorted(contexts)}）"
+    if ec:
+        conditioning_raw = raw.get("conditioning")
+        if not isinstance(conditioning_raw, dict):
+            return None, warnings, "EC 缺 conditioning 块"
+        conditioning = {
+            "event_id": str(conditioning_raw.get("event_id") or ""),
+            "quote": str(conditioning_raw.get("quote") or "").strip(),
+            "severity_signals": list(conditioning_raw.get("severity_signals") or []),
+            "severity_basis": str(conditioning_raw.get("severity_basis") or ""),
+            "confirmed_by": None,
+            "confirmed_at": None,
+            "reason": "",
+        }
+        similarity_basis = str(raw.get("similarity_basis") or "").strip()
+        if not similarity_basis:
+            return None, warnings, "EC 缺 similarity_basis"
+        cleaned = {
+            "pattern_type": ptype,
+            "pattern": pattern,
+            "pattern_tags": {
+                "scene": scene,
+                **({"room": str(room)} if room else {}),
+                **({"topic": str(topic)} if topic else {}),
+            },
+            "hypothesis_speculative": None,  # 下面统一清洗
+            "style_hint": [],
+            "cues": clean_cues,
+            "derived": {"situation": situation, "tendency": tendency},
+            "source_events": clean_evidence,
+            "conditioning": conditioning,
+            "similarity_basis": similarity_basis,
+        }
+        problems = _ec_structure_problems(cleaned)
+        if problems:
+            return None, warnings, problems[0]
+        # 派生句与承认句都不得泄漏 conditioning 原文 / 相似性说明。
+        for label, text in (("derived.situation", situation), ("derived.tendency", tendency)):
+            if not _no_ngram_leak(conditioning["quote"], text):
+                return None, warnings, f"{label} 与 conditioning.quote 存在 8 字连续重叠（泄漏）"
+            if not _no_ngram_leak(similarity_basis, text):
+                return None, warnings, f"{label} 与 similarity_basis 存在 8 字连续重叠（泄漏）"
+    else:
+        scenes = {events_by_id[e["id"]].get("scene") for e in clean_evidence}
+        if scenes != {scene}:
+            return None, warnings, f"证据跨场景：{sorted(scenes)} vs 标签 {scene}"
+        if room:
+            contexts = {str(events_by_id[e["id"]].get("context")) for e in clean_evidence}
+            if str(room) not in contexts:
+                return None, warnings, f"证据里没有所标主群/会话：{room}（实际 {sorted(contexts)}）"
+        cleaned = {
+            "pattern_type": "habit",
+            "pattern": pattern,
+            "pattern_tags": {
+                "scene": scene,
+                **({"room": str(room)} if room else {}),
+                **({"topic": str(topic)} if topic else {}),
+            },
+            "hypothesis_speculative": None,
+            "style_hint": [],
+            "cues": clean_cues,
+            "derived": {"situation": situation, "tendency": tendency},
+            "source_events": clean_evidence,
+        }
 
     hypothesis_text = str(hypothesis).strip() if hypothesis else ""
     if hypothesis_text:
@@ -626,8 +880,9 @@ def validate_candidate(
     if hypothesis_text and not _no_ngram_leak(hypothesis_text, tendency):
         warnings.append("推测字段已丢弃：与派生经验句存在连续片段重叠（防泄漏）")
         hypothesis_text = ""
+    cleaned["hypothesis_speculative"] = hypothesis_text or None
 
-    # 已被 T4 经验覆盖的模式不重复建档。
+    # 已被经验库覆盖的模式不重复建档。
     for record in knowledge:
         sit = str(record.get("situation") or "")
         ten = str(record.get("tendency") or "")
@@ -644,20 +899,8 @@ def validate_candidate(
             value = str(item or "").strip()
             if value in STYLE_HINTS and value not in style_hint:
                 style_hint.append(value)
+    cleaned["style_hint"] = style_hint
 
-    cleaned = {
-        "pattern": pattern,
-        "pattern_tags": {
-            "scene": scene,
-            **({"room": str(room)} if room else {}),
-            **({"topic": str(topic)} if topic else {}),
-        },
-        "hypothesis_speculative": hypothesis_text or None,
-        "style_hint": style_hint,
-        "cues": clean_cues,
-        "derived": {"situation": situation, "tendency": tendency},
-        "source_events": clean_evidence,
-    }
     return cleaned, warnings, ""
 
 
@@ -687,6 +930,23 @@ BUILD_PROMPT_HEAD = """你在为一个角色做「内隐档案」。这不是人
 7. evidence 选 3–6 条真实事件，每条必须带该事件里的逐字 quote（来自「入站」或「我的动作」）。
 8. 最多 3 条，宁缺毋滥。找不到就输出 {"implicits": []}。
 
+## 两类模式（v0.1）
+9. `pattern_type` 二选一：
+   - `habit`：同一情境-倾向反复出现（证据 ≥3、跨 ≥14 天）；
+   - `emotional_conditioning`：单次或少数**强负性事件**之后，类似情境出现**异常反应**
+     （证据 ≥2：1 条 conditioning + ≥1 条 response）。不确定就写 `habit`。
+10. `emotional_conditioning` 必须同时给出：
+   - `conditioning`：`event_id`、与证据逐字一致的 `quote`、`severity_signals`；
+   - ≥1 条 `role="response"` 的证据，带 `reaction_type`。
+11. `severity_signals` 只能从这五类里选：`blame`（指责/否定人格）、`threat`（威胁/驱逐/拉黑/退群）、
+    `relationship_rupture`（关系断裂）、`public_conflict`（公开冲突/被围攻）、`humiliation`（公开羞辱）。
+    **MUST NEVER** 用「我很受伤/我很难过/我害怕/我委屈」这类自述当严重度证据；严重度看事件，不看感受报告。
+12. `similarity_basis` 只写可观测的相似点（同一角色/权威、同一话题、同一互动模式、同一群/会话），
+    不写因果、不写内心；该字段永不注入。
+13. `response` 必须**严格晚于**所有 conditioning 事件；与 conditioning 同会话时须相隔 ≥1 小时；
+    response 的 scene 必须等于 `pattern_tags.scene`，room 必须出现在 response 的 context 里。
+14. `emotional_conditioning` 每次最多 1 条；habit 仍最多 3 条。
+
 ## 现有经验库（别重复）
 """
 
@@ -695,12 +955,32 @@ BUILD_PROMPT_TAIL = """
 {
   "implicits": [
     {
+      "pattern_type": "habit",
       "pattern": "在…时，我倾向…（第一人称观察句）",
-      "pattern_tags": {"scene": "group|private|event", "room": "群号可省略", "topic": "话题类型"},
+      "pattern_tags": {"scene": "group|private|event", "room": "会话标识可省略", "topic": "话题类型"},
       "hypothesis_speculative": "可能与…有关（可 null）",
       "cues": ["甩锅", "你每次都", "又来了"],
       "derived_experience": {"situation": "在…时", "tendency": "我倾向…"},
       "evidence": [{"id": "evt_…", "quote": "逐字片段"}]
+    },
+    {
+      "pattern_type": "emotional_conditioning",
+      "pattern": "在类似…的情境再次出现时，我倾向…",
+      "pattern_tags": {"scene": "group", "room": "会话标识", "topic": "话题类型"},
+      "hypothesis_speculative": null,
+      "cues": ["你每次都", "又来了"],
+      "derived_experience": {"situation": "在…时", "tendency": "我倾向…"},
+      "conditioning": {
+        "event_id": "evt_…",
+        "quote": "与下方证据逐字一致",
+        "severity_signals": ["blame", "public_conflict"],
+        "severity_basis": "主事件里的字面依据（不是感受自述）"
+      },
+      "similarity_basis": "同一类权威、同一话题、同一互动模式",
+      "evidence": [
+        {"id": "evt_…", "quote": "逐字片段", "role": "conditioning"},
+        {"id": "evt_…", "quote": "逐字片段", "role": "response", "reaction_type": "shorten"}
+      ]
     }
   ]
 }
@@ -753,10 +1033,11 @@ def make_implicit_id(candidate: dict) -> str:
 def merge_implicit(
     existing: list[dict], accepted: list[dict], now: datetime
 ) -> tuple[list[dict], list[str]]:
-    """新候选并入内隐档案。同模式合并证据；保留既有状态与推测，不覆盖。"""
+    """新候选并入内隐档案。同模式合并证据；保留既有状态、类型与推测，不覆盖。"""
     notes: list[str] = []
     records = [dict(record) for record in existing]
     for candidate in accepted:
+        cand_type = candidate.get("pattern_type") or "habit"
         match = None
         for record in records:
             if (
@@ -769,6 +1050,7 @@ def merge_implicit(
                 match = record
                 break
         if match is not None:
+            rec_type = match.get("pattern_type") or "habit"
             known = {e["id"] for e in match.get("source_events", [])}
             added = 0
             for item in candidate["source_events"]:
@@ -776,15 +1058,28 @@ def merge_implicit(
                     match["source_events"].append(item)
                     added += 1
             match["updated_at"] = iso(now)
+            if cand_type != rec_type:
+                # 合并不覆盖类型：保留既有类型，交人工决定是否 relabel。
+                match.setdefault("revisions", []).append(
+                    {
+                        "at": iso(now),
+                        "by": "system",
+                        "reason": f"类型冲突：候选为 {cand_type}，保留 {rec_type}；新增 {added} 条证据待人工 relabel",
+                    }
+                )
+                notes.append(
+                    f"类型冲突 {match['id']}：候选 {cand_type} / 既有 {rec_type}，保留既有类型（+{added} 证据）"
+                )
+            else:
+                match.setdefault("revisions", []).append(
+                    {
+                        "at": iso(now),
+                        "by": "system",
+                        "reason": f"合并 {added} 条新证据（build）",
+                    }
+                )
+                notes.append(f"合并到 {match['id']}：+{added} 证据")
             match["depth"] = compute_depth(match)
-            match.setdefault("revisions", []).append(
-                {
-                    "at": iso(now),
-                    "by": "system",
-                    "reason": f"合并 {added} 条新证据（build）",
-                }
-            )
-            notes.append(f"合并到 {match['id']}：+{added} 证据")
             continue
         record = {
             "schema_version": 1,
@@ -792,12 +1087,12 @@ def merge_implicit(
             "created_at": iso(now),
             "updated_at": iso(now),
             "status": "sealed",
+            "pattern_type": cand_type,
             "pattern": candidate["pattern"],
             "pattern_tags": candidate["pattern_tags"],
             "hypothesis_speculative": candidate["hypothesis_speculative"],
             "hypothesis_policy": "never_injected",
             "style_hint": candidate.get("style_hint") or [],
-            "depth": compute_depth({"source_events": candidate["source_events"]}),
             "cues": candidate["cues"],
             "derived": {
                 "situation": candidate["derived"]["situation"],
@@ -818,6 +1113,10 @@ def merge_implicit(
             "integration": None,
             "revisions": [],
         }
+        if cand_type == "emotional_conditioning":
+            record["conditioning"] = candidate["conditioning"]
+            record["similarity_basis"] = candidate["similarity_basis"]
+        record["depth"] = compute_depth(record)
         records.append(record)
         notes.append(f"新建 {record['id']}：{candidate['pattern'][:40]}")
     return records, notes
@@ -907,6 +1206,7 @@ def run_build(args) -> int:
 
     accepted: list[dict] = []
     rejected: list[tuple[str, str]] = []
+    ec_accepted = 0
     for candidate in candidates[:MAX_IMPLICIT_PER_BUILD]:
         cleaned, warnings, reason = validate_candidate(candidate, events_by_id, knowledge)
         for warning in warnings:
@@ -914,6 +1214,11 @@ def run_build(args) -> int:
         if cleaned is None:
             rejected.append((truncate(candidate.get("pattern") if isinstance(candidate, dict) else candidate, 60), reason))
             continue
+        if cleaned.get("pattern_type") == "emotional_conditioning":
+            if ec_accepted >= EC_MAX_PER_BUILD:
+                rejected.append((truncate(cleaned.get("pattern"), 60), "本轮 EC 已达上限（每次 build 最多 1 条）"))
+                continue
+            ec_accepted += 1
         accepted.append(cleaned)
 
     print(f"\n候选：接受 {len(accepted)}，拒绝 {len(rejected)}")
@@ -1069,6 +1374,7 @@ def run_detect(args) -> int:
     events_by_id = {str(event["id"]): event for event in events}
     records_by_id = {record["id"]: record for record in records}
     applied = 0
+    advanced_deep = False
     for hit in hits[:10]:
         if not isinstance(hit, dict):
             continue
@@ -1090,6 +1396,14 @@ def run_detect(args) -> int:
             speaker = resolve_speaker(Path(args.db), quote, event.get("at"))
         depth = compute_depth(record)
         record["depth"] = depth
+        if depth["grade"] == "deep" and advanced_deep:
+            # 不自动排序：同一轮只推进第一条 deep，其余保持 sealed，由人用 list 决定。
+            record_observation(
+                record, depth, event, quote, speaker, now, "本轮已推进一条 deep，其余保持 sealed"
+            )
+            applied += 1
+            print(f"  · {record['id']} 本轮已有 deep 推进，保持 sealed（不自动排序）")
+            continue
         if depth["grade"] != "deep":
             trigger = record.setdefault("trigger", {})
             trigger.setdefault("observations", [])
@@ -1114,6 +1428,7 @@ def run_detect(args) -> int:
             continue
         apply_trigger(record, event, quote, speaker, now, "fixture" if args.llm_fixture else "llm")
         record["trigger"]["reason"] = str(hit.get("reason") or "")
+        advanced_deep = True
         applied += 1
         print(f"  ✓ {record['id']} → surfaced（{speaker}）：{truncate(quote, 60)}")
 
@@ -1273,6 +1588,7 @@ def run_watch(args) -> int:
     events_by_id = {str(event["id"]): event for event in events}
     records_by_id = {record["id"]: record for record in records}
     applied = 0
+    advanced_deep = False
     for hit in hits[:5]:
         if not isinstance(hit, dict):
             continue
@@ -1319,9 +1635,18 @@ def run_watch(args) -> int:
                 f"{depth['scenes']} 场景），只记录不注入"
             )
             continue
+        if advanced_deep:
+            # 不自动排序：同一轮只推进第一条 deep，其余保持 sealed。
+            record_observation(
+                record, depth, event, quote, speaker, now, "本轮已推进一条 deep，其余保持 sealed"
+            )
+            applied += 1
+            print(f"  · {record['id']} 本轮已有 deep 推进，保持 sealed（不自动排序）")
+            continue
         apply_trigger(
             record, event, quote, speaker, now, "fixture" if args.llm_fixture else "llm"
         )
+        advanced_deep = True
         record["trigger"]["reason"] = str(hit.get("reason") or "")
         path = write_pending(implicit_path, record, event, quote, speaker, now, records)
         applied += 1
@@ -1412,6 +1737,14 @@ def _awakening_is_clean(text: str, record: dict) -> tuple[bool, str]:
     hypothesis = str(record.get("hypothesis_speculative") or "")
     if hypothesis and not _no_ngram_leak(hypothesis, text):
         return False, "承认句泄漏了内隐推测的连续片段"
+    conditioning = record.get("conditioning") or {}
+    for label, source in (
+        ("conditioning.quote", conditioning.get("quote")),
+        ("similarity_basis", record.get("similarity_basis")),
+    ):
+        source_text = str(source or "").strip()
+        if source_text and not _no_ngram_leak(source_text, text):
+            return False, f"承认句泄漏了 {label} 的连续片段（只准承认行为，不准提来源）"
     pattern = str(record.get("pattern") or "")
     overlap = char_bigrams(text) & char_bigrams(pattern)
     if len(overlap) < 2:
@@ -1638,8 +1971,12 @@ def run_awaken(args) -> int:
 
 def _ask_awakening(record: dict, quote: str, args) -> str:
     trigger = record.get("trigger") or {}
+    # EC 的 conditioning 原文与 similarity_basis 不进觉察提示：只给行为证据，不给来源。
+    visible_events = [
+        item for item in record.get("source_events", []) if item.get("role") != "conditioning"
+    ] or record.get("source_events", [])
     evidence = "；".join(
-        truncate(item.get("quote"), 80) for item in record.get("source_events", [])[:3]
+        truncate(item.get("quote"), 80) for item in visible_events[:3]
     )
     prompt = AWAKEN_PROMPT.format(
         pattern=record["pattern"],
@@ -1707,6 +2044,142 @@ def run_integrate(args) -> int:
     )
     atomic_write_jsonl(Path(args.implicit), records)
     print(f"✓ {target['id']} → integrated（revision {proposal.get('applied_revision')}）")
+    return 0
+
+
+# ---------------------------------------------------------------- EC 人工闸门
+
+
+def _find_record(records: list[dict], implicit_id: str) -> dict | None:
+    return next((record for record in records if record.get("id") == implicit_id), None)
+
+
+def _require_owner(args) -> str | None:
+    """人工闸门：只有主人角色 + 显式 --yes 才能写确认。"""
+    operator = str(getattr(args, "operator", "") or "").strip()
+    if operator != OWNER_ROLE:
+        print(f"  ✗ 拒绝：操作者必须是主人（{OWNER_ROLE}），收到 {operator!r}")
+        return None
+    if not getattr(args, "yes", False):
+        print("  ✗ 拒绝：这是人工确认命令，必须显式加 --yes")
+        return None
+    return operator
+
+
+def run_confirm(args) -> int:
+    """人工确认 EC 的 conditioning（结构满足 ≠ 模式成立）。只改 depth/确认，不改 status。"""
+    operator = _require_owner(args)
+    if operator is None:
+        return 2
+    now = parse_time(args.now) or now_local()
+    records, errors = load_implicit(Path(args.implicit))
+    for error in errors:
+        print(f"[warn] 已有档案：{error}")
+    record = _find_record(records, args.implicit_id)
+    if record is None:
+        raise Fatal(f"找不到内隐条目 {args.implicit_id}")
+    if (record.get("pattern_type") or "habit") != "emotional_conditioning":
+        print("  ✗ 拒绝：只有 emotional_conditioning 条目需要人工确认")
+        return 2
+    problems = _ec_structure_problems(record)
+    if problems:
+        same_context = [p for p in problems if "同会话且不足 1 小时" in p]
+        if not (args.override_same_context and same_context and problems == same_context):
+            print(f"  ✗ 结构判据未过：{problems[0]}")
+            return 2
+        if not str(args.reason or "").strip():
+            print("  ✗ 覆盖同会话限制时必须写 --reason")
+            return 2
+    conditioning = record.setdefault("conditioning", {})
+    conditioning["confirmed_by"] = operator
+    conditioning["confirmed_at"] = iso(now)
+    conditioning["reason"] = str(args.reason or "")
+    record["depth"] = compute_depth(record)
+    record["updated_at"] = iso(now)
+    record.setdefault("revisions", []).append(
+        {
+            "at": iso(now),
+            "by": operator,
+            "reason": f"人工确认 EC conditioning{('（覆盖同会话限制：' + args.reason + '）') if args.override_same_context else ''}",
+        }
+    )
+    if not args.dry_run:
+        atomic_write_jsonl(Path(args.implicit), records)
+    print(f"✓ {record['id']} confirmed_by={operator}；depth={record['depth']}")
+    return 0
+
+
+def run_unconfirm(args) -> int:
+    operator = _require_owner(args)
+    if operator is None:
+        return 2
+    now = parse_time(args.now) or now_local()
+    records, errors = load_implicit(Path(args.implicit))
+    for error in errors:
+        print(f"[warn] 已有档案：{error}")
+    record = _find_record(records, args.implicit_id)
+    if record is None:
+        raise Fatal(f"找不到内隐条目 {args.implicit_id}")
+    conditioning = record.setdefault("conditioning", {})
+    conditioning["confirmed_by"] = None
+    conditioning["confirmed_at"] = None
+    conditioning["reason"] = str(args.reason or "")
+    record["depth"] = compute_depth(record)
+    record["updated_at"] = iso(now)
+    record.setdefault("revisions", []).append(
+        {"at": iso(now), "by": operator, "reason": f"撤销人工确认：{args.reason}"}
+    )
+    if not args.dry_run:
+        atomic_write_jsonl(Path(args.implicit), records)
+    print(f"✓ {record['id']} 已撤销确认；depth={record['depth']}")
+    return 0
+
+
+def run_relabel(args) -> int:
+    """改模式类型（不改 id）。EC → habit 清确认；habit → EC 必须重新过结构判据。"""
+    operator = _require_owner(args)
+    if operator is None:
+        return 2
+    target = args.to
+    if target not in PATTERN_TYPES:
+        raise Fatal(f"未知 pattern_type：{target}")
+    now = parse_time(args.now) or now_local()
+    records, errors = load_implicit(Path(args.implicit))
+    for error in errors:
+        print(f"[warn] 已有档案：{error}")
+    record = _find_record(records, args.implicit_id)
+    if record is None:
+        raise Fatal(f"找不到内隐条目 {args.implicit_id}")
+    current = record.get("pattern_type") or "habit"
+    if current == target:
+        print(f"  · {record['id']} 已经是 {target}，无需改")
+        return 0
+    if target == "emotional_conditioning":
+        record["pattern_type"] = target
+        problems = _ec_structure_problems(record)
+        if problems:
+            record["pattern_type"] = current  # 不写盘
+            print(f"  ✗ 结构判据未过，拒绝 relabel：{problems[0]}")
+            return 2
+        record.setdefault("conditioning", {})["confirmed_by"] = None
+        record["conditioning"]["confirmed_at"] = None
+    else:
+        record["pattern_type"] = "habit"
+        conditioning = record.setdefault("conditioning", {})
+        conditioning["confirmed_by"] = None
+        conditioning["confirmed_at"] = None
+    record["depth"] = compute_depth(record)
+    record["updated_at"] = iso(now)
+    record.setdefault("revisions", []).append(
+        {
+            "at": iso(now),
+            "by": operator,
+            "reason": f"relabel {current} → {target}：{args.reason}",
+        }
+    )
+    if not args.dry_run:
+        atomic_write_jsonl(Path(args.implicit), records)
+    print(f"✓ {record['id']} relabel {current} → {target}；depth={record['depth']}")
     return 0
 
 
@@ -1797,6 +2270,7 @@ def run_backfill(args) -> int:
                 item["scene"] = event.get("scene")
             if not item.get("context") and event.get("context"):
                 item["context"] = event.get("context")
+        record.setdefault("pattern_type", "habit")
         record["depth"] = compute_depth(record)
         record.setdefault("style_hint", [])
         if json.dumps(record, sort_keys=True, ensure_ascii=False) != before:
@@ -2384,6 +2858,258 @@ def _self_test() -> int:
                 str(rows[0].get("trigger")),
             )
 
+    # ---------------- EC（情绪条件化型）v0.1：19 条 ----------------
+    ec_base = {"schema_version": 1, "scene": "group", "participants": ["群友A", "角色"]}
+    ec_events = [
+        {**ec_base, "id": "evt_ec_01", "at": "2026-11-01T20:00:00+08:00", "context": "ec-room-c",
+         "happened": "群友A在群里公开说：你这人就是这样，永远靠不住",
+         "my_action": "我只回了个嗯"},
+        {**ec_base, "id": "evt_ec_02", "at": "2026-11-10T21:00:00+08:00", "context": "ec-room-a",
+         "happened": "类似的可靠性话题又出现，有人让我当场保证",
+         "my_action": "我很快结束话题，说「先这样」"},
+        {**ec_base, "id": "evt_ec_03", "at": "2026-11-12T19:00:00+08:00", "context": "ec-room-a",
+         "happened": "同一类话题再次被提起，对方要求我给承诺",
+         "my_action": "我把回复缩短，说「回头再说」"},
+    ]
+    ec_by_id = {e["id"]: e for e in ec_events}
+
+    def ec_candidate() -> dict:
+        return {
+            "pattern_type": "emotional_conditioning",
+            "pattern": "在有人公开否定我、类似话题再次出现时，我倾向很快结束话题，不做保证",
+            "pattern_tags": {"scene": "group", "room": "ec-room-a", "topic": "可靠性评价"},
+            "hypothesis_speculative": None,
+            "cues": ["又来了", "你每次都这样", "不敢给准话"],
+            "derived_experience": {
+                "situation": "在有人公开否定我、类似话题再次出现时",
+                "tendency": "我倾向很快结束话题，不做保证",
+            },
+            "conditioning": {
+                "event_id": "evt_ec_01",
+                "quote": "你这人就是这样，永远靠不住",
+                "severity_signals": ["blame", "public_conflict"],
+                "severity_basis": "公开否定人格、当众指出",
+            },
+            "similarity_basis": "都是公开场合、都涉及可靠性评价、都由同一类人提起",
+            "evidence": [
+                {"id": "evt_ec_01", "quote": "你这人就是这样，永远靠不住", "role": "conditioning"},
+                {"id": "evt_ec_02", "quote": "先这样", "role": "response", "reaction_type": "shorten"},
+                {"id": "evt_ec_03", "quote": "回头再说", "role": "response", "reaction_type": "shorten"},
+            ],
+        }
+
+    def ec_record(cid="imp_ec_test", confirmed=True, pattern=None) -> dict:
+        raw = ec_candidate()
+        if pattern:
+            raw["pattern"] = pattern
+            raw["derived_experience"]["situation"] = pattern.rsplit("，", 1)[0]
+        cleaned_ec, _, reason_ec = validate_candidate(raw, ec_by_id, [])
+        if cleaned_ec is None:
+            raise RuntimeError(f"EC fixture 不合法：{reason_ec}")
+        record = {
+            "schema_version": 1, "id": cid,
+            "created_at": "2026-11-01T20:00:00+08:00", "updated_at": "2026-11-01T20:00:00+08:00",
+            "status": "sealed", "pattern_type": "emotional_conditioning",
+            "pattern": cleaned_ec["pattern"], "pattern_tags": cleaned_ec["pattern_tags"],
+            "hypothesis_speculative": None, "hypothesis_policy": "never_injected",
+            "style_hint": [], "cues": cleaned_ec["cues"], "derived": cleaned_ec["derived"],
+            "source_events": cleaned_ec["source_events"],
+            "conditioning": dict(cleaned_ec["conditioning"]),
+            "similarity_basis": cleaned_ec["similarity_basis"],
+            "trigger": {"status": "none", "evt_id": None, "quote": None, "by": None,
+                        "at": None, "detector": None, "cooldown_until": None},
+            "awakening": None, "integration": None, "revisions": [],
+        }
+        if confirmed:
+            record["conditioning"]["confirmed_by"] = OWNER_ROLE
+            record["conditioning"]["confirmed_at"] = "2026-12-01T00:00:00+08:00"
+        record["depth"] = compute_depth(record)
+        return record
+
+    cleaned_ec, warn_ec, reason_ec = validate_candidate(ec_candidate(), ec_by_id, [])
+    check("EC 结构合法通过", cleaned_ec is not None, reason_ec)
+    check("EC 合法 + 已确认 → deep",
+          ec_record(confirmed=True)["depth"]["grade"] == "deep",
+          str(ec_record(confirmed=True)["depth"]))
+    check("EC 合法 + 未确认 → provisional（awaiting_human_confirmation）",
+          ec_record(confirmed=False)["depth"]["grade"] == "provisional"
+          and ec_record(confirmed=False)["depth"]["reason"] == "awaiting_human_confirmation",
+          str(ec_record(confirmed=False)["depth"]))
+
+    early = {e["id"]: dict(e) for e in ec_events}
+    early["evt_ec_02"]["at"] = "2026-10-01T21:00:00+08:00"
+    _, _, r = validate_candidate(ec_candidate(), early, [])
+    check("response 早于 conditioning → 拒绝", "严格晚于" in r, r)
+
+    same_event = ec_candidate()
+    same_event["evidence"][1] = {"id": "evt_ec_01", "quote": "你这人就是这样，永远靠不住", "role": "response", "reaction_type": "shorten"}
+    _, _, r = validate_candidate(same_event, ec_by_id, [])
+    check("同一事件既 conditioning 又 response → 拒绝", "同一事件" in r, r)
+
+    self_report = ec_candidate()
+    self_report["conditioning"]["severity_signals"] = ["我很受伤"]
+    _, _, r = validate_candidate(self_report, ec_by_id, [])
+    check("severity 用自述感受 → 拒绝", "非法" in r, r)
+
+    wrong_scene = {e["id"]: dict(e) for e in ec_events}
+    wrong_scene["evt_ec_02"]["scene"] = "private"
+    _, _, r = validate_candidate(ec_candidate(), wrong_scene, [])
+    check("response 场景 ≠ 记录场景 → 拒绝", "场景" in r, r)
+
+    two = ec_candidate()
+    two["evidence"] = two["evidence"][:2]
+    ok_two, _, r_two = validate_candidate(two, ec_by_id, [])
+    check("EC 2 条证据通过", ok_two is not None, r_two)
+    habit_two = json.loads(json.dumps(raw_candidate))
+    habit_two["evidence"] = habit_two["evidence"][:2]
+    _, _, r_habit = validate_candidate(habit_two, events_by_id, [])
+    check("habit 2 条证据仍拒绝", "证据不足" in r_habit, r_habit)
+
+    no_type = {"source_events": ec_events[:2]}
+    check("缺 pattern_type → 按 habit 读取",
+          compute_depth(no_type)["path"] == "habit"
+          and not validate_implicit_record({
+              "schema_version": 1, "id": "imp_old", "status": "sealed",
+              "pattern": "在有人公开否定我时，我倾向很快结束话题",
+              "source_events": ec_events[:3],
+              "derived": {"situation": "在有人公开否定我时", "tendency": "我倾向很快结束话题"},
+          }))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        relabel_file = tmp_path / "implicit.jsonl"
+        rec = ec_record(confirmed=True)
+        atomic_write_jsonl(relabel_file, [rec])
+        rc = run_relabel(argparse.Namespace(
+            implicit=str(relabel_file), implicit_id=rec["id"], to="habit",
+            operator=OWNER_ROLE, yes=True, reason="改为习惯型", dry_run=False,
+            now="2026-12-09T12:00:00+08:00",
+        ))
+        after = load_implicit(relabel_file)[0][0]
+        check("relabel EC→habit：id 不变、确认清空、revision 落盘",
+              rc == 0 and after["id"] == rec["id"] and after["pattern_type"] == "habit"
+              and after["conditioning"]["confirmed_by"] is None
+              and "relabel" in (after["revisions"][-1]["reason"] if after["revisions"] else ""),
+              json.dumps(after.get("conditioning"), ensure_ascii=False))
+
+        invalid_file = tmp_path / "invalid.jsonl"
+        habit_rec = ec_record(confirmed=False)
+        habit_rec["pattern_type"] = "habit"
+        habit_rec.pop("conditioning", None)
+        habit_rec.pop("similarity_basis", None)
+        atomic_write_jsonl(invalid_file, [habit_rec])
+        before_text = invalid_file.read_text(encoding="utf-8")
+        rc = run_relabel(argparse.Namespace(
+            implicit=str(invalid_file), implicit_id=habit_rec["id"], to="emotional_conditioning",
+            operator=OWNER_ROLE, yes=True, reason="测试", dry_run=False,
+            now="2026-12-09T12:00:00+08:00",
+        ))
+        check("relabel 到 EC 但结构不合法 → 拒绝、不写盘",
+              rc != 0 and invalid_file.read_text(encoding="utf-8") == before_text)
+
+        confirm_file = tmp_path / "confirm.jsonl"
+        rec2 = ec_record(cid="imp_confirm", confirmed=False)
+        atomic_write_jsonl(confirm_file, [rec2])
+        before_text = confirm_file.read_text(encoding="utf-8")
+        rc = run_confirm(argparse.Namespace(
+            implicit=str(confirm_file), implicit_id=rec2["id"], operator="other",
+            yes=True, reason="", override_same_context=False, dry_run=False,
+            now="2026-12-09T12:00:00+08:00",
+        ))
+        check("非主人执行 confirm → 拒绝",
+              rc != 0 and confirm_file.read_text(encoding="utf-8") == before_text)
+
+        rc = run_confirm(argparse.Namespace(
+            implicit=str(confirm_file), implicit_id=rec2["id"], operator=OWNER_ROLE,
+            yes=True, reason="确认强负性与类似情境", override_same_context=False, dry_run=False,
+            now="2026-12-09T12:00:00+08:00",
+        ))
+        confirmed = load_implicit(confirm_file)[0][0]
+        check("主人 confirm → confirmed_by 写入、depth 重算",
+              rc == 0 and confirmed["conditioning"]["confirmed_by"] == OWNER_ROLE
+              and confirmed["depth"]["grade"] == "deep",
+              str(confirmed.get("depth")))
+
+    existing_habit = {
+        "id": "imp_habit_conflict", "pattern_type": "habit",
+        "pattern": cleaned_ec["pattern"], "pattern_tags": cleaned_ec["pattern_tags"],
+        "source_events": cleaned_ec["source_events"][:1], "revisions": [], "status": "sealed",
+        "derived": cleaned_ec["derived"],
+    }
+    merged, notes = merge_implicit([existing_habit], [cleaned_ec], parse_time("2026-12-09T12:00:00+08:00"))
+    check("合并类型冲突：保留既有类型 + note",
+          merged[0]["pattern_type"] == "habit"
+          and any("类型冲突" in note for note in notes),
+          str(notes))
+
+    leak_text = "你这人就是这样，永远靠不住，我认"
+    ok_awake, reason_awake = _awakening_is_clean(leak_text, ec_record())
+    check("awaken 文本与 conditioning quote 8 字重叠 → 拒绝",
+          not ok_awake and "泄漏" in reason_awake, reason_awake)
+
+    mismatch = ec_candidate()
+    mismatch["conditioning"]["quote"] = "编造的引用"
+    _, _, r = validate_candidate(mismatch, ec_by_id, [])
+    check("conditioning.quote 与主事件不一致 → 拒绝", "不一致" in r, r)
+
+    same_ctx = {e["id"]: dict(e) for e in ec_events}
+    same_ctx["evt_ec_02"]["context"] = "ec-room-c"
+    same_ctx["evt_ec_02"]["at"] = "2026-11-01T20:30:00+08:00"
+    _, _, r = validate_candidate(ec_candidate(), same_ctx, [])
+    check("同 context 且 <1h → 拒绝（除非 confirm 覆盖）", "同会话且不足 1 小时" in r, r)
+
+    no_room = ec_candidate()
+    no_room["pattern_tags"]["room"] = "ec-room-z"
+    _, _, r = validate_candidate(no_room, ec_by_id, [])
+    check("response 里没有 pattern_tags.room → 拒绝", "主会话" in r, r)
+
+    leak_derived = ec_candidate()
+    leak_derived["derived_experience"]["tendency"] = "你这人就是这样，永远靠不住，我很快收尾"
+    _, _, r = validate_candidate(leak_derived, ec_by_id, [])
+    check("derived.tendency 与 conditioning quote 8 字重叠 → 拒绝", "泄漏" in r, r)
+
+    src = Path(__file__).read_text(encoding="utf-8")
+    production = src[: src.index("def _self_test")]
+    run_confirm_at = production.index("def run_confirm")
+    run_unconfirm_at = production.index("def run_unconfirm")
+    leak_lines = []
+    for line in production.splitlines():
+        if 'confirmed_by"] =' in line and "None" not in line:
+            pos = production.index(line)
+            if not (run_confirm_at <= pos < run_unconfirm_at):
+                leak_lines.append(line.strip())
+    check("断言管线没有写 confirmed_by 的代码路径（grep 级）", not leak_lines, str(leak_lines))
+
+    trigger_events = [
+        {**ec_base, "id": "evt_ec_trig1", "at": "2026-12-08T20:00:00+08:00", "context": "ec-room-a",
+         "happened": "你是不是每次都这样，一被质疑就缩回去？", "my_action": "我沉默了一会"},
+        {**ec_base, "id": "evt_ec_trig2", "at": "2026-12-08T20:05:00+08:00", "context": "ec-room-a",
+         "happened": "又来了，你每次都先结束话题", "my_action": "我说「先这样」"},
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        multi_file = tmp_path / "multi.jsonl"
+        r1 = ec_record(cid="imp_ec_multi1", confirmed=True)
+        r2 = ec_record(cid="imp_ec_multi2", confirmed=True,
+                       pattern="在被当众质疑可靠性、类似话题再次出现时，我倾向很快收尾，不给承诺")
+        atomic_write_jsonl(multi_file, [r1, r2])
+        ev_file = tmp_path / "events.jsonl"
+        atomic_write_jsonl(ev_file, trigger_events)
+        fix = tmp_path / "detect.json"
+        fix.write_text(json.dumps({"hits": [
+            {"implicit_id": r1["id"], "evt_id": "evt_ec_trig1", "quote": "一被质疑就缩回去", "reason": "指出模式"},
+            {"implicit_id": r2["id"], "evt_id": "evt_ec_trig2", "quote": "每次都先结束话题", "reason": "指出模式"},
+        ]}, ensure_ascii=False), encoding="utf-8")
+        run_detect(argparse.Namespace(
+            events=str(ev_file), implicit=str(multi_file), db=str(tmp_path / "missing.db"),
+            days=3, max_events=100, llm_fixture=str(fix), trigger_by=OWNER_ROLE,
+            dry_run=False, now="2026-12-09T12:30:00+08:00",
+        ))
+        states = {rec["id"]: rec["status"] for rec in load_implicit(multi_file)[0]}
+        check("同一轮多条 deep → 只第一条 surfaced，其余 sealed",
+              states.get(r1["id"]) == "surfaced" and states.get(r2["id"]) == "sealed",
+              str(states))
+
     # 注入隔离：宿主注入源码不得引用内隐档案。
     # 只有显式设置 IMPLICIT_HOST_PLUGIN_DIR 时才检查（适配器接入后跑这条才有意义）。
     host_plugin_dir = os.environ.get("IMPLICIT_HOST_PLUGIN_DIR", "").strip()
@@ -2451,6 +3177,39 @@ def build_parser() -> argparse.ArgumentParser:
     integrate.add_argument("--persona", default=None)
     integrate.add_argument("--proposal-id", required=True)
     integrate.set_defaults(func=run_integrate)
+
+    confirm = sub.add_parser(
+        "confirm", parents=[common], help="人工确认 EC conditioning（主人 + --yes）"
+    )
+    confirm.add_argument("--implicit-id", required=True)
+    confirm.add_argument("--operator", default="", help="操作者；必须是主人角色")
+    confirm.add_argument("--yes", action="store_true", help="显式确认（人工闸门）")
+    confirm.add_argument("--reason", default="")
+    confirm.add_argument(
+        "--override-same-context",
+        action="store_true",
+        help="仅覆盖「同会话 <1 小时」这一条结构限制，必须同时写 --reason",
+    )
+    confirm.set_defaults(func=run_confirm)
+
+    unconfirm = sub.add_parser(
+        "unconfirm", parents=[common], help="撤销 EC 人工确认（退回 provisional）"
+    )
+    unconfirm.add_argument("--implicit-id", required=True)
+    unconfirm.add_argument("--operator", default="")
+    unconfirm.add_argument("--yes", action="store_true")
+    unconfirm.add_argument("--reason", default="")
+    unconfirm.set_defaults(func=run_unconfirm)
+
+    relabel = sub.add_parser(
+        "relabel", parents=[common], help="改模式类型（habit ↔ emotional_conditioning）"
+    )
+    relabel.add_argument("--implicit-id", required=True)
+    relabel.add_argument("--to", required=True, choices=list(PATTERN_TYPES))
+    relabel.add_argument("--operator", default="")
+    relabel.add_argument("--yes", action="store_true")
+    relabel.add_argument("--reason", required=True)
+    relabel.set_defaults(func=run_relabel)
 
     resist = sub.add_parser("resist", parents=[common], help="记录承认阻力 R1–R5（人工）")
     resist.add_argument("--implicit-id", required=True)

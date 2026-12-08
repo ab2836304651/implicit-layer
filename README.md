@@ -25,7 +25,7 @@
 git clone <this-repo> implicit-layer
 cd implicit-layer
 
-# 1. 离线自检（33 项，不需要模型、不需要宿主）
+# 1. 离线自检（55 项：33 核心 + 19 EC，不需要模型、不需要宿主）
 python implicit_layer.py --self-test
 
 # 2. 离线全链路 demo（build → detect → awaken → 人工批准 → integrate）
@@ -35,9 +35,11 @@ python demo/run_demo.py
 预期输出：
 
 ```text
-结果：PASS=33 FAIL=0 SKIP=0
+结果：PASS=55 FAIL=0 SKIP=0
 结果：demo 全链路 PASS（build → detect → awaken → approve → integrate）
 ```
+
+自检包含 **33 项核心 + 19 条 EC（情绪条件化型）用例**（共 55 个断言）。
 
 demo 数据全部是合成的（`demo/data/events.jsonl`），不含任何真实聊天记录。
 
@@ -129,11 +131,14 @@ docs/
 
 ## 已知差距（诚实声明）
 
-- 当前代码是 **v0.0（习惯型单路径）**；`docs/design.md` 里的 v0.1「情绪条件化型」设计**尚未实现**。
-- 33/33 自检覆盖的是 v0.0；v0.1 的 19 条用例还没有写进代码。
-- `build` 的产出可能在同一批事件上漂移（模型每次选的模式可能不同）；v0 靠按天跑 + 相似度合并收敛。
+- 已实现 **v0.1 两类模式**：`habit`（跨时间/跨场景）与 `emotional_conditioning`（结构判据 + 人工确认）；
+  55/55 自检覆盖 33 项核心 + 19 条 EC 用例。
+- **未实现**：`threat` 压制熟练行为、生成参数层（设计 §2.7.8/§2.7.9，属 v2 候选）。
+- `build` 的产出可能在同一批事件上漂移（模型每次选的模式可能不同）；v0.1 靠按天跑 + 相似度合并收敛。
 - `detect` 只看事件摘要（`happened`），不是原始消息；可能漏掉被压缩的指认。
 - 群聊说话人身份依赖宿主消息库；对不上就按「非主人」处理（保守，会漏触发）。
+- EC 的「情境是否真的类似」「反应是否真的异常」**不由机器判定**；结构校验只保证证据纪律，
+  必须靠 `confirm` 由人确认。
 
 ---
 
