@@ -522,7 +522,9 @@ class ImplicitPlugin(MaiBotPlugin):
         if sub == "approve":
             if not arg:
                 return await reply("用法：/implicit approve <prop_id>", ok=False)
-            path = self._paths["proposals"] / "proposals" / PERSONA_ID / f"{arg}.json"
+            # 提案链的根目录是 data_dir（= _paths["proposals"].parent），
+            # 存储实现会在其下追加 proposals/<persona>/。
+            path = self._paths["proposals"] / PERSONA_ID / f"{arg}.json"
             if not path.is_file():
                 return await reply(f"找不到提案：{arg}", ok=False)
             proposal = json.loads(path.read_text(encoding="utf-8"))
