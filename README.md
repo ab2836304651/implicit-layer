@@ -62,10 +62,47 @@ sealed ──detect──→ surfaced ──awaken──→ awakened ──批�
 
 ---
 
+## 作为麦麦插件安装
+
+本仓根目录同时是一个 MaiBot 插件（`plugin.py` + `_manifest.json`），自包含运行：
+
+1. 从麦麦插件中心安装，或把整个仓复制到
+   `…/modules/MaiBot/plugins/github.ab2836304651.implicit-layer/`；
+2. 复制 `config.example.toml` 为 `config.toml`（**不要提交**），至少填写：
+   - `[plugin] owner_user_id`：你的 user_id（confirm / relabel / approve 只认这个 ID）；
+   - `[llm]`：OpenAI 兼容端点、Key、模型名（build / detect / awaken 需要模型）；
+3. 重启麦麦或热重载插件；
+4. 在 QQ 里发 `/implicit status`。
+
+常用命令：
+
+```text
+/implicit status                  # 计数、数据目录、定时开关
+/implicit build [天]              # 体验流 → 内隐候选（默认 3 天）
+/implicit detect [天]             # 检测「有人指出模式」
+/implicit list                    # 列出内隐条目（不含原文细节）
+/implicit awaken                  # 为 surfaced 条目生成承认 + 提案
+/implicit approve <prop_id>       # 主人批准（只改本地提案状态）
+/implicit integrate <prop_id>     # 批准后关闭条目
+/implicit confirm <imp_id>        # 主人确认 EC 的 conditioning
+/implicit relabel <imp_id> <habit|emotional_conditioning>
+```
+
+**自包含说明**：
+
+- 插件自己挂 hook 采集最小体验流，不依赖 `qqq.self`；
+- 提案默认写到插件数据目录的 `proposals/`，`/implicit approve` 只改本地提案状态，
+  **不会修改任何人的人格文件**；
+- 如果已安装 `qqq.laputa`，把 `[data] laputa_dir` 指向它的插件目录，即可复用它的提案链/面板。
+
 ## 目录
 
 ```text
 implicit_layer.py          主程序（纯标准库；路径/模型/主人身份全部可配置）
+plugin.py                  麦麦插件入口（hook 采集 + /implicit 命令）
+_manifest.json             麦麦插件清单（manifest v2）
+implicit_proposal_store.py 插件内置的本地提案链（文件系统）
+config.example.toml        插件配置示例（复制为 config.toml，不要提交）
 schema/                    输入事件、经验库、叙事提案三份 JSON Schema
 demo/
   data/events.jsonl        合成体验流（4 条：3 条模式证据 + 1 条触发）

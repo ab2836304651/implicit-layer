@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -1752,15 +1753,22 @@ def _awakening_is_clean(text: str, record: dict) -> tuple[bool, str]:
     return True, ""
 
 
-def load_proposal_store(plugin_dir: Path):
+def load_proposal_store(plugin_dir: Path, filename: str | None = None):
+    """按文件路径隔离加载提案链，避免不同插件的同名 proposal_store 串台。"""
     plugin_dir = Path(plugin_dir).resolve()
-    if not (plugin_dir / "proposal_store.py").is_file():
+    name = filename or os.environ.get("IMPLICIT_PROPOSAL_STORE") or "proposal_store.py"
+    path = plugin_dir / name
+    if not path.is_file():
         return None
-    if str(plugin_dir) not in sys.path:
-        sys.path.insert(0, str(plugin_dir))
-    import proposal_store  # noqa: PLC0415
-
-    return proposal_store
+    module_name = "implicit_proposal_store_" + hashlib.sha256(
+        str(path).encode("utf-8")
+    ).hexdigest()[:12]
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def persona_id_from_config(plugin_dir: Path) -> str:
@@ -1830,7 +1838,7 @@ def run_awaken(args) -> int:
         print("没有 surfaced 状态的内隐条目，无需觉察。")
         return 0
 
-    proposal_store = load_proposal_store(Path(args.plugin_dir))
+    proposal_store = load_proposal_store(Path(args.plugin_dir), getattr(args, "proposal_store_file", None) or None)
     runtime_draft = (
         Path(args.plugin_data) / "personas" / args.persona / "IDENTITY.MD"
         if args.persona
@@ -2015,7 +2023,7 @@ def run_integrate(args) -> int:
     if target is None:
         raise Fatal(f"没有内隐条目关联提案 {args.proposal_id}")
 
-    proposal_store = load_proposal_store(Path(args.plugin_dir))
+    proposal_store = load_proposal_store(Path(args.plugin_dir), getattr(args, "proposal_store_file", None) or None)
     if proposal_store is None:
         raise Fatal("找不到运行时 proposal_store.py")
     persona = args.persona or persona_id_from_config(Path(args.plugin_dir))
@@ -3169,12 +3177,14 @@ def build_parser() -> argparse.ArgumentParser:
     awaken.add_argument("--plugin-data", default=str(PLUGIN_DATA_DEFAULT))
     awaken.add_argument("--proposal-data-dir", default=str(PLUGIN_DATA_DEFAULT))
     awaken.add_argument("--persona", default=None)
+    awaken.add_argument("--proposal-store-file", default="", help="提案链模块文件名（默认 proposal_store.py）")
     awaken.set_defaults(func=run_awaken)
 
     integrate = sub.add_parser("integrate", parents=[common], help="批准后标记和解")
     integrate.add_argument("--plugin-dir", default=str(PLUGIN_DIR_DEFAULT))
     integrate.add_argument("--proposal-data-dir", default=str(PLUGIN_DATA_DEFAULT))
     integrate.add_argument("--persona", default=None)
+    integrate.add_argument("--proposal-store-file", default="", help="提案链模块文件名（默认 proposal_store.py）")
     integrate.add_argument("--proposal-id", required=True)
     integrate.set_defaults(func=run_integrate)
 

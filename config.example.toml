@@ -1,0 +1,29 @@
+# 复制为 config.toml 后填写；config.toml 不要提交到仓库。
+# 配置项与 plugin.py 的 ImplicitConfig 一一对应。
+
+[plugin]
+enabled = true
+config_version = "1.0.0"
+owner_role = "owner"
+# 主人 user_id；confirm / relabel / approve 只认这个 ID。留空 = 这三个命令全部禁用。
+owner_user_id = ""
+
+[data]
+events_file = "events.jsonl"
+implicit_file = "implicit_sealed.jsonl"
+knowledge_file = "self_knowledge.jsonl"
+proposals_dir = "proposals"
+# 可选：已安装 qqq.laputa 时填它的插件目录，复用它的提案链；留空则用插件内置的本地提案链。
+laputa_dir = ""
+
+[llm]
+# OpenAI 兼容端点；build / detect / awaken 需要模型。留空时这些命令会报「未配置模型」。
+base_url = ""
+api_key = ""
+model = ""
+temperature = 0.4
+
+[schedule]
+# 默认关闭，避免意外产生模型费用。开启后每 interval_hours 小时跑一次 build + detect。
+auto_build = false
+interval_hours = 24

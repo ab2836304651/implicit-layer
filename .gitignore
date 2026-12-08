@@ -11,3 +11,6 @@ __pycache__/
 # 编辑器
 .vscode/
 .idea/
+
+# 用户配置（含密钥，不提交）
+config.toml

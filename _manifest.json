@@ -1,0 +1,39 @@
+{
+  "manifest_version": 2,
+  "id": "github.ab2836304651.implicit-layer",
+  "plugin_type": "data",
+  "version": "0.1.0",
+  "name": "内隐旁路（Implicit Layer）",
+  "description": "把角色反复出现、尚未被说破的行为模式存进模型读不到的旁路档案；只把剥掉原因的行为倾向写进经验库。被主人当面指出后，生成一句承认并走人工批准的叙事提案。自包含：不依赖其他插件也能采集体验流与批准提案；内隐原文永不注入提示词。",
+  "author": {
+    "name": "ab2836304651",
+    "url": "https://github.com/ab2836304651"
+  },
+  "license": "MIT",
+  "urls": {
+    "repository": "https://github.com/ab2836304651/implicit-layer",
+    "homepage": "https://github.com/ab2836304651/implicit-layer",
+    "documentation": "https://github.com/ab2836304651/implicit-layer/blob/main/README.md",
+    "issues": "https://github.com/ab2836304651/implicit-layer/issues"
+  },
+  "host_application": {
+    "min_version": "1.4.0",
+    "max_version": "1.99.99"
+  },
+  "sdk": {
+    "min_version": "2.12.0",
+    "max_version": "2.99.99"
+  },
+  "dependencies": [],
+  "capabilities": ["send.text", "config.get"],
+  "i18n": {
+    "default_locale": "zh-CN",
+    "supported_locales": ["zh-CN"]
+  },
+  "display": {
+    "icon": {
+      "type": "lucide",
+      "value": "notebook-tabs"
+    }
+  }
+}
